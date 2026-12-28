@@ -10,8 +10,9 @@ import {
   IconArrowRight,
   IconClock,
   IconCheckCircle,
-  IconGoogle,
+  IconUser,
 } from '../../components/Icons/Icons'
+import { useAuth } from '../../context/AuthContext'
 import './HomePage.css'
 
 const ragSteps = [
@@ -55,6 +56,7 @@ const ragSteps = [
 
 export default function HomePage() {
   const [activeStage, setActiveStage] = useState(0)
+  const { user } = useAuth()
 
   return (
     <div className="home-page">
@@ -76,14 +78,16 @@ export default function HomePage() {
               export PDF study guides with slide keyframes and diagrams.
             </p>
             <div className="hero-stitch-actions">
-              <Link to="/dashboard" className="btn btn-primary hero-cta-btn">
-                <span>Get Started</span>
+              <Link to={user ? '/dashboard' : '/signup'} className="btn btn-primary hero-cta-btn">
+                <span>{user ? 'Open Dashboard' : 'Create Account'}</span>
                 <IconArrowRight size={17} />
               </Link>
-              <Link to="/login" className="btn btn-outline hero-sso-btn">
-                <IconGoogle size={16} />
-                <span>Sign in with Google SSO</span>
-              </Link>
+              {!user && (
+                <Link to="/login" className="btn btn-outline hero-sso-btn">
+                  <IconUser size={16} />
+                  <span>Sign In</span>
+                </Link>
+              )}
             </div>
           </div>
 

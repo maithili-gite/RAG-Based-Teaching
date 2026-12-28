@@ -1,5 +1,6 @@
 import { Routes, Route, Navigate } from 'react-router-dom'
 import AppLayout from './components/Layout/AppLayout'
+import ProtectedRoute from './components/ProtectedRoute'
 import HomePage from './pages/HomePage/HomePage'
 import DashboardPage from './pages/DashboardPage/DashboardPage'
 import UploadPage from './pages/UploadPage/UploadPage'
@@ -19,49 +20,61 @@ function App() {
       <Route
         path="/dashboard"
         element={
-          <AppLayout>
-            <DashboardPage />
-          </AppLayout>
+          <ProtectedRoute>
+            <AppLayout>
+              <DashboardPage />
+            </AppLayout>
+          </ProtectedRoute>
         }
       />
       <Route
         path="/upload"
         element={
-          <AppLayout>
-            <UploadPage />
-          </AppLayout>
+          <ProtectedRoute>
+            <AppLayout>
+              <UploadPage />
+            </AppLayout>
+          </ProtectedRoute>
         }
       />
       <Route
         path="/videos"
         element={
-          <AppLayout>
-            <MyVideosPage />
-          </AppLayout>
+          <ProtectedRoute>
+            <AppLayout>
+              <MyVideosPage />
+            </AppLayout>
+          </ProtectedRoute>
         }
       />
       <Route
         path="/chat"
         element={
-          <AppLayout>
-            <ChatPage />
-          </AppLayout>
+          <ProtectedRoute>
+            <AppLayout>
+              <ChatPage />
+            </AppLayout>
+          </ProtectedRoute>
         }
       />
       <Route
         path="/transcript"
         element={
-          <AppLayout>
-            <TranscriptPage />
-          </AppLayout>
+          <ProtectedRoute>
+            <AppLayout>
+              <TranscriptPage />
+            </AppLayout>
+          </ProtectedRoute>
         }
       />
       <Route
         path="/settings"
         element={
-          <AppLayout>
-            <SettingsPage />
-          </AppLayout>
+          <ProtectedRoute>
+            <AppLayout>
+              <SettingsPage />
+            </AppLayout>
+          </ProtectedRoute>
         }
       />
       <Route path="*" element={<Navigate to="/" replace />} />

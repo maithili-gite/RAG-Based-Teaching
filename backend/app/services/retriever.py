@@ -66,12 +66,13 @@ def delete_video_from_pgvector(video_id: str) -> None:
 def search_similar_chunks(
     query: str,
     video_id: Optional[str] = None,
-    top_k: int = 4,
+    user_id: Optional[str] = None,
+    top_k: int = 5,
 ) -> list[dict]:
     """
     Hybrid search combining FastEmbed + Supabase pgvector cosine similarity (`<=>`)
-    with PostgreSQL full-text search (`tsvector` + `websearch_to_tsquery`) for
-    higher accuracy on exact technical terms, formulas, and acronyms.
+    with PostgreSQL full-text search (`tsvector` + `websearch_to_tsquery`),
+    strictly scoped to `video_id` and/or `user_id`.
     """
     clean_query = (query or "").strip()
     if not clean_query:
@@ -79,82 +80,71 @@ def search_similar_chunks(
 
     query_vector = generate_embedding(clean_query)
     limit = max(1, top_k)
-    candidate_limit = max(12, limit * 3)
+    candidate_limit = max(15, limit * 3)
+
+    where_clauses = ["vc.embedding IS NOT NULL"]
+    vec_params_tail: list = []
+
+    if video_id:
+        where_clauses.append("vc.video_id = %s")
+        vec_params_tail.append(video_id)
+    if user_id:
+        where_clauses.append("v.user_id = %s")
+        vec_params_tail.append(user_id)
+
+    where_sql = " AND ".join(where_clauses)
 
     try:
         with get_db_connection() as conn:
-            if video_id:
-                vec_rows = conn.execute(
-                    """
-                    SELECT
-                        id,
-                        video_id,
-                        chunk_index,
-                        start_time,
-                        end_time,
-                        content,
-                        (embedding <=> %s::vector) AS distance
-                    FROM video_chunks
-                    WHERE video_id = %s AND embedding IS NOT NULL
-                    ORDER BY embedding <=> %s::vector ASC
-                    LIMIT %s
-                    """,
-                    (query_vector, video_id, query_vector, candidate_limit),
-                ).fetchall()
-            else:
-                vec_rows = conn.execute(
-                    """
-                    SELECT
-                        id,
-                        video_id,
-                        chunk_index,
-                        start_time,
-                        end_time,
-                        content,
-                        (embedding <=> %s::vector) AS distance
-                    FROM video_chunks
-                    WHERE embedding IS NOT NULL
-                    ORDER BY embedding <=> %s::vector ASC
-                    LIMIT %s
-                    """,
-                    (query_vector, query_vector, candidate_limit),
-                ).fetchall()
+            vec_rows = conn.execute(
+                f"""
+                SELECT
+                    vc.id,
+                    vc.video_id,
+                    vc.chunk_index,
+                    vc.start_time,
+                    vc.end_time,
+                    vc.content,
+                    (vc.embedding <=> %s::vector) AS distance
+                FROM video_chunks vc
+                JOIN videos v ON v.id = vc.video_id
+                WHERE {where_sql}
+                ORDER BY vc.embedding <=> %s::vector ASC
+                LIMIT %s
+                """,
+                [query_vector, *vec_params_tail, query_vector, candidate_limit],
+            ).fetchall()
 
             fts_scores: dict[str, float] = {}
             try:
+                fts_where = [
+                    "to_tsvector('english', vc.content) @@ websearch_to_tsquery('english', %s)"
+                ]
+                fts_params: list = [clean_query, clean_query]
                 if video_id:
-                    fts_rows = conn.execute(
-                        """
-                        SELECT
-                            id,
-                            ts_rank_cd(
-                                to_tsvector('english', content),
-                                websearch_to_tsquery('english', %s)
-                            ) AS kw_rank
-                        FROM video_chunks
-                        WHERE video_id = %s
-                          AND to_tsvector('english', content) @@ websearch_to_tsquery('english', %s)
-                        ORDER BY kw_rank DESC
-                        LIMIT %s
-                        """,
-                        (clean_query, video_id, clean_query, candidate_limit),
-                    ).fetchall()
-                else:
-                    fts_rows = conn.execute(
-                        """
-                        SELECT
-                            id,
-                            ts_rank_cd(
-                                to_tsvector('english', content),
-                                websearch_to_tsquery('english', %s)
-                            ) AS kw_rank
-                        FROM video_chunks
-                        WHERE to_tsvector('english', content) @@ websearch_to_tsquery('english', %s)
-                        ORDER BY kw_rank DESC
-                        LIMIT %s
-                        """,
-                        (clean_query, clean_query, candidate_limit),
-                    ).fetchall()
+                    fts_where.append("vc.video_id = %s")
+                    fts_params.append(video_id)
+                if user_id:
+                    fts_where.append("v.user_id = %s")
+                    fts_params.append(user_id)
+                fts_params.append(candidate_limit)
+
+                fts_rows = conn.execute(
+                    f"""
+                    SELECT
+                        vc.id,
+                        ts_rank_cd(
+                            to_tsvector('english', vc.content),
+                            websearch_to_tsquery('english', %s)
+                        ) AS kw_rank
+                    FROM video_chunks vc
+                    JOIN videos v ON v.id = vc.video_id
+                    WHERE {' AND '.join(fts_where)}
+                    ORDER BY kw_rank DESC
+                    LIMIT %s
+                    """,
+                    fts_params,
+                ).fetchall()
                 if fts_rows:
                     max_rank = max(float(r["kw_rank"] or 0.0) for r in fts_rows) or 1.0
                     for r in fts_rows:

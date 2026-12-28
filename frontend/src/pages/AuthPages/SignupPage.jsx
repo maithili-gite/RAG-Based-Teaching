@@ -3,8 +3,6 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
 import {
   IconDatabase,
-  IconGitHub,
-  IconGoogle,
   IconSparkles,
   IconTranscript,
 } from '../../components/Icons/Icons'
@@ -12,45 +10,28 @@ import './AuthPages.css'
 
 export default function SignupPage() {
   const navigate = useNavigate()
-  const { isConfigured, signInWithProvider, signUpWithEmail } = useAuth()
+  const { signUp } = useAuth()
   const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
-  const [successMsg, setSuccessMsg] = useState('')
-
-  const handleOAuth = async (provider) => {
-    setError('')
-    setSubmitting(true)
-    try {
-      await signInWithProvider(provider)
-    } catch (err) {
-      setError(err.message || `Failed to start ${provider} sign-up.`)
-      setSubmitting(false)
-    }
-  }
 
   const handleSubmit = async (e) => {
     e.preventDefault()
     if (!fullName.trim() || !email.trim() || password.length < 6) {
-      setError('Provide your name, a valid email, and a password of at least 6 characters.')
+      setError('Provide your full name, a valid email, and a password of at least 6 characters.')
       return
     }
     setError('')
-    setSuccessMsg('')
     setSubmitting(true)
     try {
-      const data = await signUpWithEmail(email.trim(), password, {
-        full_name: fullName.trim(),
-      })
-      if (data?.session) {
-        navigate('/dashboard')
-      } else {
-        setSuccessMsg('Account created! Check your email to confirm your address, or continue to the workspace.')
-      }
+      await signUp(fullName.trim(), email.trim(), password)
+      navigate('/dashboard', { replace: true })
     } catch (err) {
-      setError(err.message || 'Sign-up failed.')
+      setError(
+        err.response?.data?.detail || err.message || 'Registration failed.',
+      )
     } finally {
       setSubmitting(false)
     }
@@ -70,11 +51,11 @@ export default function SignupPage() {
         </Link>
 
         <div className="auth-showcase-body">
-          <span className="auth-pill">Academic Edition</span>
+          <span className="auth-pill">Private Account Workspace</span>
           <h1>Master Your Courses With Citation-Backed AI</h1>
           <p className="auth-showcase-lead">
-            Transform lecture recordings into an instant, verifiable knowledge base
-            with timestamped answers and PDF study guides.
+            Create your account to keep all your uploaded lectures, chat context,
+            extracted facts, and visual PDF study notes securely isolated to you.
           </p>
 
           <div className="auth-feature-stack">
@@ -83,8 +64,8 @@ export default function SignupPage() {
                 <IconSparkles size={18} />
               </span>
               <div>
-                <strong>Fast Groq Whisper Transcription</strong>
-                <span>Segment timestamps extracted automatically in seconds</span>
+                <strong>Personal Cloud Video Storage</strong>
+                <span>Every user has their own private Supabase video library</span>
               </div>
             </div>
             <div className="auth-feature-row">
@@ -92,8 +73,8 @@ export default function SignupPage() {
                 <IconDatabase size={18} />
               </span>
               <div>
-                <strong>Hybrid Vector Retrieval</strong>
-                <span>FastEmbed + pgvector + full-text keyword precision</span>
+                <strong>Context-Aware Hybrid Retrieval</strong>
+                <span>Remembers multi-turn conversation context for accurate follow-ups</span>
               </div>
             </div>
             <div className="auth-feature-row">
@@ -101,16 +82,16 @@ export default function SignupPage() {
                 <IconTranscript size={18} />
               </span>
               <div>
-                <strong>One-Click PDF Study Notes</strong>
-                <span>Auto-generated summaries, slide keyframes &amp; Mermaid diagrams</span>
+                <strong>Visual PDF Notes &amp; Real Diagrams</strong>
+                <span>Rendered concept flowcharts, video slide frames &amp; extracted facts</span>
               </div>
             </div>
           </div>
         </div>
 
         <div className="auth-showcase-footer">
-          <span>$0/month Cloud Stack</span>
-          <span>Groq + Supabase + Vercel</span>
+          <span>Supabase User Accounts</span>
+          <span>Groq + pgvector + Vercel</span>
         </div>
       </section>
 
@@ -121,55 +102,18 @@ export default function SignupPage() {
               Sign In
             </Link>
             <Link to="/signup" className="auth-tab active">
-              Sign Up
+              Register
             </Link>
           </div>
 
           <div className="auth-card-header">
             <h2>Create your account</h2>
-            <p>Start indexing lectures in seconds</p>
+            <p>Saved directly in your Supabase workspace</p>
           </div>
-
-          <div className="sso-buttons-grid">
-            <button
-              type="button"
-              className="btn btn-outline sso-btn"
-              onClick={() => handleOAuth('google')}
-              disabled={submitting}
-            >
-              <IconGoogle size={16} />
-              <span>Google</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-outline sso-btn"
-              onClick={() => handleOAuth('github')}
-              disabled={submitting}
-            >
-              <IconGitHub size={16} />
-              <span>GitHub</span>
-            </button>
-          </div>
-
-          <div className="auth-divider">or register with email</div>
-
-          {!isConfigured && (
-            <div className="auth-notice info">
-              SSO is optional. Add <code>VITE_SUPABASE_URL</code> &amp;{' '}
-              <code>VITE_SUPABASE_ANON_KEY</code> in Vercel to enable Supabase Auth, or
-              continue directly into the workspace below.
-            </div>
-          )}
 
           {error && (
             <div className="auth-notice error" role="alert">
               {error}
-            </div>
-          )}
-
-          {successMsg && (
-            <div className="auth-notice info" role="status">
-              {successMsg}
             </div>
           )}
 
@@ -187,7 +131,7 @@ export default function SignupPage() {
             </div>
 
             <div className="auth-field">
-              <label htmlFor="signup-email">Academic Email</label>
+              <label htmlFor="signup-email">Email Address</label>
               <input
                 id="signup-email"
                 type="email"
@@ -203,7 +147,7 @@ export default function SignupPage() {
               <input
                 id="signup-password"
                 type="password"
-                placeholder="Create a strong password"
+                placeholder="At least 6 characters"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 disabled={submitting}
@@ -215,7 +159,7 @@ export default function SignupPage() {
               className="btn btn-primary auth-submit-btn"
               disabled={submitting}
             >
-              <span>{submitting ? 'Creating account...' : 'Create Free Account'}</span>
+              <span>{submitting ? 'Creating account...' : 'Register & Open Workspace'}</span>
             </button>
           </form>
 
@@ -223,8 +167,8 @@ export default function SignupPage() {
             <span>
               Already have an account? <Link to="/login">Sign in</Link>
             </span>
-            <Link to="/dashboard" className="auth-guest-link">
-              Continue directly to Workspace &rarr;
+            <Link to="/" className="auth-guest-link">
+              &larr; Back to Home
             </Link>
           </div>
         </div>

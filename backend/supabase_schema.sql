@@ -3,8 +3,20 @@
 
 CREATE EXTENSION IF NOT EXISTS vector;
 
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    full_name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_users_email
+    ON users (email);
+
 CREATE TABLE IF NOT EXISTS videos (
     id TEXT PRIMARY KEY,
+    user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
     title TEXT NOT NULL,
     description TEXT DEFAULT '',
     filename TEXT NOT NULL,
@@ -19,6 +31,9 @@ CREATE TABLE IF NOT EXISTS videos (
 
 CREATE INDEX IF NOT EXISTS idx_videos_created_at
     ON videos (created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_videos_user_id
+    ON videos (user_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS video_chunks (
     id TEXT PRIMARY KEY,
@@ -42,6 +57,7 @@ CREATE INDEX IF NOT EXISTS idx_video_chunks_fts
 
 CREATE TABLE IF NOT EXISTS chat_history (
     id TEXT PRIMARY KEY,
+    user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
     video_id TEXT REFERENCES videos(id) ON DELETE CASCADE,
     mode TEXT NOT NULL DEFAULT 'video',
     role TEXT NOT NULL,
@@ -52,3 +68,6 @@ CREATE TABLE IF NOT EXISTS chat_history (
 
 CREATE INDEX IF NOT EXISTS idx_chat_history_video_mode
     ON chat_history (video_id, mode, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_chat_history_user_video
+    ON chat_history (user_id, video_id, mode, created_at);

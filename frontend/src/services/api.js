@@ -1,6 +1,21 @@
 import axios from 'axios'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
+const TOKEN_STORAGE_KEY = 'lectureai_token'
+
+export const getAuthToken = () => localStorage.getItem(TOKEN_STORAGE_KEY) || ''
+
+export const setAuthToken = (token) => {
+  if (token) {
+    localStorage.setItem(TOKEN_STORAGE_KEY, token)
+  } else {
+    localStorage.removeItem(TOKEN_STORAGE_KEY)
+  }
+}
+
+export const clearAuthToken = () => {
+  localStorage.removeItem(TOKEN_STORAGE_KEY)
+}
 
 const apiClient = axios.create({
   baseURL: API_BASE_URL,
@@ -10,8 +25,35 @@ const apiClient = axios.create({
   },
 })
 
-export const getVideoStreamUrl = (videoId) =>
-  `${API_BASE_URL}/api/videos/${videoId}/stream`
+apiClient.interceptors.request.use((config) => {
+  const token = getAuthToken()
+  if (token) {
+    config.headers = config.headers || {}
+    config.headers.Authorization = `Bearer ${token}`
+  }
+  return config
+})
+
+export const getVideoStreamUrl = (videoId) => {
+  const token = getAuthToken()
+  const base = `${API_BASE_URL}/api/videos/${videoId}/stream`
+  return token ? `${base}?token=${encodeURIComponent(token)}` : base
+}
+
+export const registerUser = async (payload) => {
+  const response = await apiClient.post('/api/auth/register', payload)
+  return response.data
+}
+
+export const loginUser = async (payload) => {
+  const response = await apiClient.post('/api/auth/login', payload)
+  return response.data
+}
+
+export const getCurrentUser = async () => {
+  const response = await apiClient.get('/api/auth/me')
+  return response.data
+}
 
 export const checkBackendHealth = async () => {
   const startedAt = performance.now()
@@ -115,11 +157,17 @@ export const askQuestionStream = async (
   payload,
   { onMeta, onToken, onReset, onReplace, onDone, signal } = {},
 ) => {
+  const token = getAuthToken()
+  const headers = {
+    'Content-Type': 'application/json',
+  }
+  if (token) {
+    headers.Authorization = `Bearer ${token}`
+  }
+
   const response = await fetch(`${API_BASE_URL}/api/chat/ask/stream`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
+    headers,
     body: JSON.stringify(payload),
     signal,
   })

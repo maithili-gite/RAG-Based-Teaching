@@ -46,15 +46,17 @@ def upload_video_to_supabase(
     local_file_path: Path,
     video_id: str,
     original_filename: str,
+    user_id: Optional[str] = None,
 ) -> tuple[str, str]:
     """
-    Upload a video file to Supabase Storage and return (storage_path, video_url).
-    Uses the bucket's public URL (or falls back to a long-lived signed URL).
+    Upload a video file to Supabase Storage under the user's folder and return
+    (storage_path, video_url).
     """
     client = get_supabase_client()
     bucket = settings.supabase_storage_bucket
     ext = Path(original_filename).suffix.lower() or ".mp4"
-    storage_path = f"{video_id}/{video_id}{ext}"
+    owner_prefix = f"{user_id}/" if user_id else ""
+    storage_path = f"{owner_prefix}{video_id}/{video_id}{ext}"
     content_type = _guess_content_type(original_filename)
 
     try:

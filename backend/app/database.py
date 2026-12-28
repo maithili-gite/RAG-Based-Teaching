@@ -41,7 +41,6 @@ def get_db_connection() -> Iterator[psycopg.Connection]:
         try:
             register_vector(conn)
         except Exception:
-            # Vector extension may not exist yet before init_db creates it.
             pass
         yield conn
     except Exception:
@@ -54,7 +53,7 @@ def get_db_connection() -> Iterator[psycopg.Connection]:
 def init_db() -> None:
     """
     Initialize PostgreSQL + pgvector tables and indexes in Supabase,
-    and mark any interrupted background jobs as Failed.
+    migrate user_id columns if needed, and recover interrupted background jobs.
     """
     if not (settings.supabase_db_url or "").strip():
         logger.warning(
@@ -69,8 +68,27 @@ def init_db() -> None:
 
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                full_name TEXT NOT NULL,
+                email TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_users_email
+            ON users (email);
+            """
+        )
+
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS videos (
                 id TEXT PRIMARY KEY,
+                user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
                 title TEXT NOT NULL,
                 description TEXT DEFAULT '',
                 filename TEXT NOT NULL,
@@ -86,8 +104,20 @@ def init_db() -> None:
         )
         conn.execute(
             """
+            ALTER TABLE videos
+            ADD COLUMN IF NOT EXISTS user_id TEXT REFERENCES users(id) ON DELETE CASCADE;
+            """
+        )
+        conn.execute(
+            """
             CREATE INDEX IF NOT EXISTS idx_videos_created_at
             ON videos (created_at DESC);
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_videos_user_id
+            ON videos (user_id, created_at DESC);
             """
         )
 
@@ -128,6 +158,7 @@ def init_db() -> None:
             """
             CREATE TABLE IF NOT EXISTS chat_history (
                 id TEXT PRIMARY KEY,
+                user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
                 video_id TEXT REFERENCES videos(id) ON DELETE CASCADE,
                 mode TEXT NOT NULL DEFAULT 'video',
                 role TEXT NOT NULL,
@@ -139,8 +170,20 @@ def init_db() -> None:
         )
         conn.execute(
             """
+            ALTER TABLE chat_history
+            ADD COLUMN IF NOT EXISTS user_id TEXT REFERENCES users(id) ON DELETE CASCADE;
+            """
+        )
+        conn.execute(
+            """
             CREATE INDEX IF NOT EXISTS idx_chat_history_video_mode
             ON chat_history (video_id, mode, created_at);
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_chat_history_user_video
+            ON chat_history (user_id, video_id, mode, created_at);
             """
         )
 

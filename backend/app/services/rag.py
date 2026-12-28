@@ -21,6 +21,10 @@ _VIDEO_INTENT_RE = re.compile(
     r"\b(this video|the video|uploaded video|this lecture|the lecture|recording|transcript|timestamp|in the video|from the video)\b",
     re.IGNORECASE,
 )
+_FOLLOWUP_HINT_RE = re.compile(
+    r"\b(it|this|that|those|these|they|them|more|detail|example|elaborate|clarify|above|previous|why|how)\b",
+    re.IGNORECASE,
+)
 
 
 class GroqConnectionError(Exception):
@@ -53,29 +57,31 @@ def _normalize_text(text: str) -> str:
     return re.sub(r"[^\w\s]", "", text.lower()).strip()
 
 
-def match_casual_conversation(question: str) -> Optional[str]:
+def match_casual_conversation(question: str, user_name: Optional[str] = None) -> Optional[str]:
     """
     Detect greetings, thanks, goodbyes, and assistant identity questions
-    and return a natural conversational response without requiring video retrieval.
+    and return a personalized conversational response without requiring retrieval.
     """
     norm = _normalize_text(question)
     if not norm:
         return None
 
+    name_prefix = f" {user_name.split()[0]}" if user_name and user_name.strip() else ""
+
     greeting_replies = {
-        "hi": "Hi! I'm your RAG-Based AI Teaching Assistant. You can ask me general educational questions (like Java, Python, DBMS, or AI) or ask questions about your uploaded lecture videos. How can I help you today?",
-        "hello": "Hello! How can I help you with your studies or uploaded lecture videos today?",
-        "hey": "Hey there! What topic or lecture video would you like to explore today?",
-        "gm": "Good morning! Ready to help with your studies or any uploaded lecture videos. What would you like to learn today?",
-        "good morning": "Good morning! What topic or lecture video can I help you with today?",
-        "good afternoon": "Good afternoon! How can I assist you with your coursework or lecture videos?",
-        "good evening": "Good evening! Feel free to ask any educational question or query your uploaded lectures.",
-        "good night": "Good night! Let me know anytime if you need help reviewing your lectures.",
+        "hi": f"Hi{name_prefix}! I'm LectureAI, your RAG-Based Teaching Assistant. You can ask questions about your uploaded lecture videos (with source timestamps) or ask general academic questions. How can I help you today?",
+        "hello": f"Hello{name_prefix}! How can I help you with your studies or uploaded lecture videos today?",
+        "hey": f"Hey{name_prefix}! What topic or lecture video would you like to explore today?",
+        "gm": f"Good morning{name_prefix}! Ready to help with your studies or uploaded lecture videos. What would you like to learn today?",
+        "good morning": f"Good morning{name_prefix}! What topic or lecture video can I help you with today?",
+        "good afternoon": f"Good afternoon{name_prefix}! How can I assist you with your coursework or lecture videos?",
+        "good evening": f"Good evening{name_prefix}! Feel free to ask any educational question or query your uploaded lectures.",
+        "good night": f"Good night{name_prefix}! Let me know anytime if you need help reviewing your lectures.",
         "how are you": "I'm doing great and ready to help you learn! Ask me any educational question or select a completed lecture video to ask questions with source timestamps.",
         "how are u": "I'm doing great and ready to help! What would you like to learn today?",
-        "who are you": "I am your RAG-Based AI Teaching Assistant. I can answer general educational questions across subjects like Java, Python, DBMS, AI, and Computer Networks, as well as answer questions grounded in your uploaded lecture videos with exact timestamps.",
-        "what are you": "I am an AI Teaching Assistant powered by Groq Whisper, FastEmbed, Supabase pgvector, and Groq Llama 3.1. I help you understand both general academic concepts and your uploaded lecture videos.",
-        "what can you do": "I can help you in two ways:\n1. **Video-Based Q&A:** Ask questions about your uploaded lecture videos and get grounded answers with clickable source timestamps.\n2. **General Educational Help:** Ask short or detailed multi-part questions on Java, Python, DBMS, AI, Machine Learning, Computer Networks, and more.",
+        "who are you": "I am LectureAI, your personal RAG-Based AI Teaching Assistant. I answer general educational questions as well as questions strictly grounded in your uploaded lecture videos with timestamps and PDF study notes.",
+        "what are you": "I am an AI Teaching Assistant powered by Groq Whisper, FastEmbed, Supabase pgvector, and Groq LLM. I help you understand both general academic concepts and your uploaded lecture videos.",
+        "what can you do": "I can help you in three ways:\n1. **Video-Based Q&A:** Ask questions about your uploaded lecture videos and get grounded answers with clickable source timestamps.\n2. **PDF Study Notes & Diagrams:** Extract lecture facts, slide keyframes, and visual concept diagrams into a downloadable PDF.\n3. **General Educational Help:** Ask multi-part questions across Computer Science, Math, Engineering, and more.",
         "thanks": "You're welcome! Let me know if you have any more questions.",
         "thank you": "You're welcome! Happy studying, and feel free to ask anything else.",
         "thx": "You're welcome! Let me know if you need anything else.",
@@ -97,16 +103,37 @@ def is_explicit_video_question(question: str) -> bool:
     return bool(_VIDEO_INTENT_RE.search(question))
 
 
+def _build_contextual_query(question: str, history: Optional[list[dict]]) -> str:
+    """Enrich short or pronoun-heavy follow-up questions with recent user context."""
+    if not history:
+        return question
+    is_short_or_followup = len(question.split()) <= 6 or bool(_FOLLOWUP_HINT_RE.search(question))
+    if not is_short_or_followup:
+        return question
+
+    recent_users = [
+        t["content"].strip()
+        for t in history[-4:]
+        if t.get("role") == "user" and (t.get("content") or "").strip()
+    ]
+    if not recent_users:
+        return question
+    return f"{' '.join(recent_users[-2:])} {question}"
+
+
 def _retrieve_relevant_video_matches(
     video_id: str,
     question: str,
     top_k: int,
     history: Optional[list[dict]] = None,
+    user_id: Optional[str] = None,
 ) -> list[dict]:
-    """Retrieve and similarity-filter chunks for a video from Supabase pgvector."""
+    """Retrieve and similarity-filter chunks for a video using hybrid search + context."""
+    effective_query = _build_contextual_query(question, history)
     matches = search_similar_chunks(
-        query=question,
+        query=effective_query,
         video_id=video_id,
+        user_id=user_id,
         top_k=top_k,
     )
     logger.info(
@@ -120,22 +147,18 @@ def _retrieve_relevant_video_matches(
         m for m in matches if m.get("similarity_score", 0.0) >= MIN_RELEVANCE_SCORE
     ]
 
-    if not relevant_matches and history:
-        last_user = next(
-            (t["content"] for t in reversed(history) if t.get("role") == "user"),
-            "",
+    if not relevant_matches and effective_query != question:
+        matches = search_similar_chunks(
+            query=question,
+            video_id=video_id,
+            user_id=user_id,
+            top_k=top_k,
         )
-        if last_user:
-            matches = search_similar_chunks(
-                query=f"{last_user} {question}",
-                video_id=video_id,
-                top_k=top_k,
-            )
-            relevant_matches = [
-                m
-                for m in matches
-                if m.get("similarity_score", 0.0) >= MIN_RELEVANCE_SCORE
-            ]
+        relevant_matches = [
+            m
+            for m in matches
+            if m.get("similarity_score", 0.0) >= MIN_RELEVANCE_SCORE
+        ]
 
     return relevant_matches
 
@@ -145,8 +168,10 @@ def _build_video_messages(
     relevant_matches: list[dict],
     question: str,
     history: Optional[list[dict]] = None,
+    user_name: Optional[str] = None,
+    video_description: Optional[str] = None,
 ) -> list[dict]:
-    """Build grounded RAG system/history/user chat messages."""
+    """Build grounded RAG system/history/user chat messages with full user context."""
     context_blocks = []
     for idx, m in enumerate(relevant_matches, start=1):
         start_str = _format_ts(m.get("start_time"))
@@ -156,19 +181,29 @@ def _build_video_messages(
         )
     context_text = "\n\n".join(context_blocks)
 
+    student_line = f"You are assisting student {user_name}. " if user_name else ""
+    desc_line = (
+        f"Lecture Description: {video_description}\n"
+        if video_description and video_description.strip()
+        else ""
+    )
+
     system_prompt = (
-        "You are an AI Teaching Assistant. Answer the student's question using ONLY "
-        "the provided lecture transcript excerpts below.\n"
+        f"You are LectureAI, a precise and helpful AI Teaching Assistant. {student_line}"
+        "Answer the student's question using ONLY the provided lecture transcript excerpts "
+        "and the ongoing conversation context below.\n"
         "Rules:\n"
-        "1. Rely strictly on the retrieved educational content.\n"
-        "2. If the answer is not present in the provided excerpts, reply clearly: "
+        "1. Rely strictly on the retrieved lecture content; cite relevant timestamps like [MM:SS] naturally.\n"
+        "2. Use conversation history to resolve follow-up pronouns ('it', 'that', 'second point').\n"
+        "3. If the answer is not present in the provided excerpts, reply clearly: "
         f'"{NOT_FOUND_MESSAGE}"\n'
-        "3. Do not invent facts, external knowledge, or fake sources.\n"
-        "4. Answer every part of a multi-part question clearly using structured points if helpful."
+        "4. Do not invent facts, external claims, or fake sources.\n"
+        "5. Format clearly with concise bullet points or numbered steps when helpful."
     )
 
     user_prompt = (
-        f"Lecture Title: {video_title}\n\n"
+        f"Lecture Title: {video_title}\n"
+        f"{desc_line}\n"
         f"Retrieved Transcript Excerpts:\n{context_text}\n\n"
         f"Student Question: {question}\n\n"
         "Answer:"
@@ -176,7 +211,7 @@ def _build_video_messages(
 
     messages = [{"role": "system", "content": system_prompt}]
     if history:
-        for turn in history[-4:]:
+        for turn in history[-8:]:
             role = turn.get("role")
             content = (turn.get("content") or "").strip()
             if role in ("user", "assistant") and content:
@@ -188,21 +223,23 @@ def _build_video_messages(
 def _build_general_messages(
     question: str,
     history: Optional[list[dict]] = None,
+    user_name: Optional[str] = None,
 ) -> list[dict]:
     """Build system/history/user chat messages for general educational Q&A."""
+    student_line = f"You are tutoring student {user_name}. " if user_name else ""
     system_prompt = (
-        "You are an expert, friendly AI Teaching Assistant helping students across subjects "
-        "such as Java, Python, DBMS, AI, Machine Learning, Computer Networks, Data Structures, and more.\n"
+        f"You are LectureAI, an expert, friendly AI Teaching Assistant. {student_line}"
+        "Help students across subjects such as Python, Java, DBMS, AI, Machine Learning, "
+        "Computer Networks, Data Structures, and Mathematics.\n"
         "Guidelines:\n"
-        "1. Explain concepts clearly in simple language with examples when helpful.\n"
-        "2. For complex or multi-part questions, address every single part thoroughly.\n"
-        "3. Use clear structure with headings, bullet points, numbered steps, and code snippets where appropriate.\n"
-        "4. Do not claim to reference an uploaded lecture video or invent video timestamps."
+        "1. Use prior conversation turns to keep full context across follow-up questions.\n"
+        "2. Explain concepts clearly with concrete examples and concise structure.\n"
+        "3. Do not claim to reference an uploaded lecture video or invent video timestamps."
     )
 
     messages = [{"role": "system", "content": system_prompt}]
     if history:
-        for turn in history[-6:]:
+        for turn in history[-8:]:
             role = turn.get("role")
             content = (turn.get("content") or "").strip()
             if role in ("user", "assistant") and content:
@@ -283,15 +320,18 @@ def generate_rag_answer(
     video_id: str,
     video_title: str,
     question: str,
-    top_k: int = 4,
+    top_k: int = 5,
     history: Optional[list[dict]] = None,
     allow_general_fallback: bool = False,
+    user_id: Optional[str] = None,
+    user_name: Optional[str] = None,
+    video_description: Optional[str] = None,
 ) -> dict:
     """
-    Execute the RAG pipeline for a single video using FastEmbed + Supabase pgvector
-    and Groq `llama-3.1-8b-instant`.
+    Execute the RAG pipeline for a single user-owned video using FastEmbed +
+    Supabase pgvector hybrid search and Groq LLM.
     """
-    casual_reply = match_casual_conversation(question)
+    casual_reply = match_casual_conversation(question, user_name=user_name)
     if casual_reply is not None:
         return {
             "mode": "general",
@@ -309,11 +349,16 @@ def generate_rag_answer(
         question=question,
         top_k=top_k,
         history=history,
+        user_id=user_id,
     )
 
     if not relevant_matches:
         if allow_general_fallback and not is_explicit_video_question(question):
-            return generate_general_educational_answer(question=question, history=history)
+            return generate_general_educational_answer(
+                question=question,
+                history=history,
+                user_name=user_name,
+            )
         return {
             "mode": "video",
             "answer": NOT_FOUND_MESSAGE,
@@ -330,13 +375,19 @@ def generate_rag_answer(
         relevant_matches=relevant_matches,
         question=question,
         history=history,
+        user_name=user_name,
+        video_description=video_description,
     )
     answer_text = _call_groq_chat(messages, temperature=0.1)
 
     top_match = relevant_matches[0]
     if NOT_FOUND_MESSAGE.lower() in answer_text.lower():
         if allow_general_fallback and not is_explicit_video_question(question):
-            return generate_general_educational_answer(question=question, history=history)
+            return generate_general_educational_answer(
+                question=question,
+                history=history,
+                user_name=user_name,
+            )
         return {
             "mode": "video",
             "answer": NOT_FOUND_MESSAGE,
@@ -363,9 +414,10 @@ def generate_rag_answer(
 def generate_general_educational_answer(
     question: str,
     history: Optional[list[dict]] = None,
+    user_name: Optional[str] = None,
 ) -> dict:
-    """Answer greetings and general educational questions using Groq Llama 3.1."""
-    casual_reply = match_casual_conversation(question)
+    """Answer greetings and general educational questions using Groq LLM."""
+    casual_reply = match_casual_conversation(question, user_name=user_name)
     if casual_reply is not None:
         return {
             "mode": "general",
@@ -378,7 +430,11 @@ def generate_general_educational_answer(
             "sources": [],
         }
 
-    messages = _build_general_messages(question=question, history=history)
+    messages = _build_general_messages(
+        question=question,
+        history=history,
+        user_name=user_name,
+    )
     answer_text = _call_groq_chat(messages, temperature=0.3)
 
     return {
@@ -396,9 +452,10 @@ def generate_general_educational_answer(
 def stream_general_educational_answer(
     question: str,
     history: Optional[list[dict]] = None,
+    user_name: Optional[str] = None,
 ) -> Iterator[dict]:
     """Stream general educational answer events (meta, token..., done) from Groq."""
-    casual_reply = match_casual_conversation(question)
+    casual_reply = match_casual_conversation(question, user_name=user_name)
     if casual_reply is not None:
         yield {
             "event": "meta",
@@ -420,7 +477,11 @@ def stream_general_educational_answer(
         }
         return
 
-    messages = _build_general_messages(question=question, history=history)
+    messages = _build_general_messages(
+        question=question,
+        history=history,
+        user_name=user_name,
+    )
 
     yield {
         "event": "meta",
@@ -455,12 +516,15 @@ def stream_rag_answer(
     video_id: str,
     video_title: str,
     question: str,
-    top_k: int = 4,
+    top_k: int = 5,
     history: Optional[list[dict]] = None,
     allow_general_fallback: bool = False,
+    user_id: Optional[str] = None,
+    user_name: Optional[str] = None,
+    video_description: Optional[str] = None,
 ) -> Iterator[dict]:
-    """Stream RAG answer events while strictly preserving the anti-hallucination guardrail."""
-    casual_reply = match_casual_conversation(question)
+    """Stream RAG answer events while strictly preserving context and anti-hallucination."""
+    casual_reply = match_casual_conversation(question, user_name=user_name)
     if casual_reply is not None:
         yield {
             "event": "meta",
@@ -487,6 +551,7 @@ def stream_rag_answer(
         question=question,
         top_k=top_k,
         history=history,
+        user_id=user_id,
     )
 
     if not relevant_matches:
@@ -494,6 +559,7 @@ def stream_rag_answer(
             yield from stream_general_educational_answer(
                 question=question,
                 history=history,
+                user_name=user_name,
             )
             return
         yield {
@@ -524,6 +590,8 @@ def stream_rag_answer(
         relevant_matches=relevant_matches,
         question=question,
         history=history,
+        user_name=user_name,
+        video_description=video_description,
     )
 
     yield {
@@ -549,6 +617,7 @@ def stream_rag_answer(
             yield from stream_general_educational_answer(
                 question=question,
                 history=history,
+                user_name=user_name,
             )
             return
         yield {

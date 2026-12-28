@@ -35,6 +35,10 @@ class Settings(BaseSettings):
     rag_min_similarity: float = 0.28
     llm_max_tokens: int = 500
 
+    # Authentication (HMAC-SHA256 Bearer tokens)
+    auth_secret_key: str = ""
+    auth_token_expire_hours: int = 168
+
     model_config = SettingsConfigDict(
         env_file=str(ENV_FILE) if ENV_FILE.exists() else ".env",
         env_file_encoding="utf-8",

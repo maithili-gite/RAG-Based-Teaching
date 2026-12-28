@@ -7,6 +7,7 @@ from typing import Optional
 from fastapi import (
     APIRouter,
     BackgroundTasks,
+    Depends,
     File,
     Form,
     HTTPException,
@@ -18,6 +19,7 @@ from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 from app.database import ACTIVE_PROCESSING_STATUSES, get_db_connection
+from app.services.auth import get_current_user
 from app.services.embedder import (
     EMBEDDING_DIM,
     EMBEDDING_MODEL,
@@ -76,7 +78,7 @@ STATUS_FAILED = "Failed"
 class SearchRequest(BaseModel):
     query: str = Field(..., min_length=1)
     video_id: Optional[str] = None
-    top_k: int = Field(default=4, ge=1, le=20)
+    top_k: int = Field(default=5, ge=1, le=20)
 
 
 class NotesPdfRequest(BaseModel):
@@ -100,6 +102,7 @@ def _row_to_dict(row) -> dict:
     )
     return {
         "id": row["id"],
+        "user_id": row.get("user_id"),
         "title": row["title"],
         "description": row.get("description") or "",
         "filename": row["filename"],
@@ -187,6 +190,7 @@ async def upload_video(
     title: str = Form(...),
     description: Optional[str] = Form(None),
     auto_process: bool = Query(default=True),
+    current_user: dict = Depends(get_current_user),
 ):
     clean_title = title.strip()
     if not clean_title:
@@ -212,6 +216,7 @@ async def upload_video(
     temp_dir = Path(tempfile.gettempdir()) / "rag_teaching_assistant"
     temp_dir.mkdir(parents=True, exist_ok=True)
     video_id = str(uuid.uuid4())
+    user_id = current_user["id"]
     temp_video_path = temp_dir / f"{video_id}{ext}"
 
     total_size = 0
@@ -251,6 +256,7 @@ async def upload_video(
             local_file_path=temp_video_path,
             video_id=video_id,
             original_filename=original_filename,
+            user_id=user_id,
         )
     except StorageError as exc:
         temp_video_path.unlink(missing_ok=True)
@@ -266,13 +272,14 @@ async def upload_video(
             row = conn.execute(
                 """
                 INSERT INTO videos (
-                    id, title, description, filename, video_url, storage_path, status
+                    id, user_id, title, description, filename, video_url, storage_path, status
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING *
                 """,
                 (
                     video_id,
+                    user_id,
                     clean_title,
                     clean_description,
                     original_filename,
@@ -302,9 +309,9 @@ async def upload_video(
 
     return {
         "status": "success",
-        "message": "Video uploaded to cloud storage. Automatic processing started."
+        "message": "Video uploaded to your personal cloud storage. Automatic processing started."
         if auto_process
-        else "Video uploaded to cloud storage successfully.",
+        else "Video uploaded to your personal cloud storage successfully.",
         "video": _row_to_dict(row),
     }
 
@@ -314,11 +321,12 @@ def retry_video_pipeline(
     video_id: str,
     background_tasks: BackgroundTasks,
     force: bool = Query(default=False),
+    current_user: dict = Depends(get_current_user),
 ):
     with get_db_connection() as conn:
         row = conn.execute(
-            "SELECT * FROM videos WHERE id = %s",
-            (video_id,),
+            "SELECT * FROM videos WHERE id = %s AND user_id = %s",
+            (video_id, current_user["id"]),
         ).fetchone()
 
         if not row:
@@ -344,10 +352,10 @@ def retry_video_pipeline(
             """
             UPDATE videos
             SET status = %s, error_message = NULL
-            WHERE id = %s
+            WHERE id = %s AND user_id = %s
             RETURNING *
             """,
-            (STATUS_UPLOADED, video_id),
+            (STATUS_UPLOADED, video_id, current_user["id"]),
         ).fetchone()
         conn.commit()
 
@@ -367,11 +375,12 @@ def process_video(
         default=False,
         description="Set to true to re-extract audio even if already extracted.",
     ),
+    current_user: dict = Depends(get_current_user),
 ):
     with get_db_connection() as conn:
         row = conn.execute(
-            "SELECT * FROM videos WHERE id = %s",
-            (video_id,),
+            "SELECT * FROM videos WHERE id = %s AND user_id = %s",
+            (video_id, current_user["id"]),
         ).fetchone()
 
         if not row:
@@ -404,8 +413,8 @@ def process_video(
             )
 
         conn.execute(
-            "UPDATE videos SET status = %s, error_message = NULL WHERE id = %s",
-            (STATUS_EXTRACTING, video_id),
+            "UPDATE videos SET status = %s, error_message = NULL WHERE id = %s AND user_id = %s",
+            (STATUS_EXTRACTING, video_id, current_user["id"]),
         )
         conn.commit()
 
@@ -457,10 +466,10 @@ def process_video(
             """
             UPDATE videos
             SET status = %s, duration = COALESCE(%s, duration), error_message = NULL
-            WHERE id = %s
+            WHERE id = %s AND user_id = %s
             RETURNING *
             """,
-            (STATUS_EXTRACTED, duration, video_id),
+            (STATUS_EXTRACTED, duration, video_id, current_user["id"]),
         ).fetchone()
         conn.commit()
 
@@ -479,11 +488,12 @@ def transcribe_video(
         default=False,
         description="Set to true to re-transcribe even if already completed.",
     ),
+    current_user: dict = Depends(get_current_user),
 ):
     with get_db_connection() as conn:
         row = conn.execute(
-            "SELECT * FROM videos WHERE id = %s",
-            (video_id,),
+            "SELECT * FROM videos WHERE id = %s AND user_id = %s",
+            (video_id, current_user["id"]),
         ).fetchone()
 
         if not row:
@@ -519,10 +529,10 @@ def transcribe_video(
             """
             UPDATE videos
             SET status = %s, error_message = NULL
-            WHERE id = %s
+            WHERE id = %s AND user_id = %s
             RETURNING *
             """,
-            (STATUS_TRANSCRIBING, video_id),
+            (STATUS_TRANSCRIBING, video_id, current_user["id"]),
         ).fetchone()
         conn.commit()
 
@@ -536,11 +546,14 @@ def transcribe_video(
 
 
 @router.get("/{video_id}/transcript")
-def get_video_transcript(video_id: str):
+def get_video_transcript(
+    video_id: str,
+    current_user: dict = Depends(get_current_user),
+):
     with get_db_connection() as conn:
         row = conn.execute(
-            "SELECT * FROM videos WHERE id = %s",
-            (video_id,),
+            "SELECT * FROM videos WHERE id = %s AND user_id = %s",
+            (video_id, current_user["id"]),
         ).fetchone()
 
     if not row:
@@ -599,11 +612,12 @@ def chunk_video_transcript(
     max_chars: int = Query(default=1100, ge=100, le=4000),
     overlap_segments: int = Query(default=1, ge=0, le=5),
     force: bool = Query(default=False),
+    current_user: dict = Depends(get_current_user),
 ):
     with get_db_connection() as conn:
         row = conn.execute(
-            "SELECT * FROM videos WHERE id = %s",
-            (video_id,),
+            "SELECT * FROM videos WHERE id = %s AND user_id = %s",
+            (video_id, current_user["id"]),
         ).fetchone()
 
         if not row:
@@ -647,8 +661,8 @@ def chunk_video_transcript(
             )
 
         conn.execute(
-            "UPDATE videos SET status = %s, error_message = NULL WHERE id = %s",
-            (STATUS_PREPROCESSING, video_id),
+            "UPDATE videos SET status = %s, error_message = NULL WHERE id = %s AND user_id = %s",
+            (STATUS_PREPROCESSING, video_id, current_user["id"]),
         )
         conn.commit()
 
@@ -697,10 +711,10 @@ def chunk_video_transcript(
             """
             UPDATE videos
             SET status = %s, error_message = NULL
-            WHERE id = %s
+            WHERE id = %s AND user_id = %s
             RETURNING *
             """,
-            (STATUS_CHUNKING_COMPLETED, video_id),
+            (STATUS_CHUNKING_COMPLETED, video_id, current_user["id"]),
         ).fetchone()
         conn.commit()
 
@@ -714,11 +728,14 @@ def chunk_video_transcript(
 
 
 @router.get("/{video_id}/chunks")
-def get_video_chunks(video_id: str):
+def get_video_chunks(
+    video_id: str,
+    current_user: dict = Depends(get_current_user),
+):
     with get_db_connection() as conn:
         video_row = conn.execute(
-            "SELECT id, title, status FROM videos WHERE id = %s",
-            (video_id,),
+            "SELECT id, title, status FROM videos WHERE id = %s AND user_id = %s",
+            (video_id, current_user["id"]),
         ).fetchone()
 
         if not video_row:
@@ -764,11 +781,12 @@ def get_video_chunks(video_id: str):
 def embed_video_chunks(
     video_id: str,
     force: bool = Query(default=False),
+    current_user: dict = Depends(get_current_user),
 ):
     with get_db_connection() as conn:
         video_row = conn.execute(
-            "SELECT * FROM videos WHERE id = %s",
-            (video_id,),
+            "SELECT * FROM videos WHERE id = %s AND user_id = %s",
+            (video_id, current_user["id"]),
         ).fetchone()
 
         if not video_row:
@@ -842,8 +860,8 @@ def embed_video_chunks(
             }
 
         conn.execute(
-            "UPDATE videos SET status = %s, error_message = NULL WHERE id = %s",
-            (STATUS_EMBEDDING, video_id),
+            "UPDATE videos SET status = %s, error_message = NULL WHERE id = %s AND user_id = %s",
+            (STATUS_EMBEDDING, video_id, current_user["id"]),
         )
         conn.commit()
 
@@ -872,10 +890,10 @@ def embed_video_chunks(
             """
             UPDATE videos
             SET status = %s, error_message = NULL
-            WHERE id = %s
+            WHERE id = %s AND user_id = %s
             RETURNING *
             """,
-            (STATUS_EMBEDDINGS_GENERATED, video_id),
+            (STATUS_EMBEDDINGS_GENERATED, video_id, current_user["id"]),
         ).fetchone()
         conn.commit()
 
@@ -894,11 +912,12 @@ def embed_video_chunks(
 def get_video_embeddings(
     video_id: str,
     include_vectors: bool = Query(default=False),
+    current_user: dict = Depends(get_current_user),
 ):
     with get_db_connection() as conn:
         video_row = conn.execute(
-            "SELECT id, title, status FROM videos WHERE id = %s",
-            (video_id,),
+            "SELECT id, title, status FROM videos WHERE id = %s AND user_id = %s",
+            (video_id, current_user["id"]),
         ).fetchone()
 
         if not video_row:
@@ -947,11 +966,14 @@ def get_video_embeddings(
 
 
 @router.post("/{video_id}/index")
-def index_video_in_pgvector(video_id: str):
+def index_video_in_pgvector(
+    video_id: str,
+    current_user: dict = Depends(get_current_user),
+):
     with get_db_connection() as conn:
         video_row = conn.execute(
-            "SELECT * FROM videos WHERE id = %s",
-            (video_id,),
+            "SELECT * FROM videos WHERE id = %s AND user_id = %s",
+            (video_id, current_user["id"]),
         ).fetchone()
 
         if not video_row:
@@ -979,10 +1001,10 @@ def index_video_in_pgvector(video_id: str):
             """
             UPDATE videos
             SET status = %s, error_message = NULL
-            WHERE id = %s
+            WHERE id = %s AND user_id = %s
             RETURNING *
             """,
-            (STATUS_COMPLETED, video_id),
+            (STATUS_COMPLETED, video_id, current_user["id"]),
         ).fetchone()
         conn.commit()
 
@@ -995,12 +1017,15 @@ def index_video_in_pgvector(video_id: str):
 
 
 @router.post("/search")
-def search_videos(payload: SearchRequest):
+def search_videos(
+    payload: SearchRequest,
+    current_user: dict = Depends(get_current_user),
+):
     if payload.video_id:
         with get_db_connection() as conn:
             exists = conn.execute(
-                "SELECT id FROM videos WHERE id = %s",
-                (payload.video_id,),
+                "SELECT id FROM videos WHERE id = %s AND user_id = %s",
+                (payload.video_id, current_user["id"]),
             ).fetchone()
         if not exists:
             raise HTTPException(
@@ -1012,6 +1037,7 @@ def search_videos(payload: SearchRequest):
         matches = search_similar_chunks(
             query=payload.query,
             video_id=payload.video_id,
+            user_id=current_user["id"],
             top_k=payload.top_k,
         )
     except (VectorStoreError, EmbeddingError) as exc:
@@ -1033,11 +1059,16 @@ def search_videos(payload: SearchRequest):
 def generate_video_notes(
     video_id: str,
     include_keyframes: bool = Query(default=True),
+    current_user: dict = Depends(get_current_user),
 ):
     with get_db_connection() as conn:
         row = conn.execute(
-            "SELECT id, title, duration, storage_path, video_url, transcript_json FROM videos WHERE id = %s",
-            (video_id,),
+            """
+            SELECT id, title, description, duration, storage_path, video_url, transcript_json
+            FROM videos
+            WHERE id = %s AND user_id = %s
+            """,
+            (video_id, current_user["id"]),
         ).fetchone()
 
     if not row:
@@ -1057,6 +1088,7 @@ def generate_video_notes(
         notes = generate_structured_study_notes(
             video_title=row["title"],
             transcript_data=transcript_data,
+            video_description=row.get("description") or "",
         )
     except NotesGenerationError as exc:
         raise HTTPException(
@@ -1070,7 +1102,7 @@ def generate_video_notes(
             video_url=row.get("video_url") or "",
             duration=row.get("duration"),
             transcript_data=transcript_data,
-            count=3,
+            count=4,
         )
         if include_keyframes
         else []
@@ -1089,11 +1121,16 @@ def generate_video_notes(
 def export_video_notes_pdf(
     video_id: str,
     payload: Optional[NotesPdfRequest] = None,
+    current_user: dict = Depends(get_current_user),
 ):
     with get_db_connection() as conn:
         row = conn.execute(
-            "SELECT id, title, duration, storage_path, video_url, transcript_json FROM videos WHERE id = %s",
-            (video_id,),
+            """
+            SELECT id, title, description, duration, storage_path, video_url, transcript_json
+            FROM videos
+            WHERE id = %s AND user_id = %s
+            """,
+            (video_id, current_user["id"]),
         ).fetchone()
 
     if not row:
@@ -1116,6 +1153,7 @@ def export_video_notes_pdf(
             notes = generate_structured_study_notes(
                 video_title=row["title"],
                 transcript_data=transcript_data,
+                video_description=row.get("description") or "",
             )
         except NotesGenerationError as exc:
             raise HTTPException(
@@ -1129,7 +1167,7 @@ def export_video_notes_pdf(
                 video_url=row.get("video_url") or "",
                 duration=row.get("duration"),
                 transcript_data=transcript_data,
-                count=3,
+                count=4,
             )
 
     pdf_bytes = build_study_notes_pdf(
@@ -1154,10 +1192,11 @@ def export_video_notes_pdf(
 
 
 @router.get("")
-def list_videos():
+def list_videos(current_user: dict = Depends(get_current_user)):
     with get_db_connection() as conn:
         rows = conn.execute(
-            "SELECT * FROM videos ORDER BY created_at DESC"
+            "SELECT * FROM videos WHERE user_id = %s ORDER BY created_at DESC",
+            (current_user["id"],),
         ).fetchall()
 
     return {
@@ -1167,11 +1206,14 @@ def list_videos():
 
 
 @router.get("/{video_id}")
-def get_video(video_id: str):
+def get_video(
+    video_id: str,
+    current_user: dict = Depends(get_current_user),
+):
     with get_db_connection() as conn:
         row = conn.execute(
-            "SELECT * FROM videos WHERE id = %s",
-            (video_id,),
+            "SELECT * FROM videos WHERE id = %s AND user_id = %s",
+            (video_id, current_user["id"]),
         ).fetchone()
 
     if not row:
@@ -1187,11 +1229,14 @@ def get_video(video_id: str):
 
 
 @router.get("/{video_id}/stream")
-def stream_video(video_id: str):
+def stream_video(
+    video_id: str,
+    current_user: dict = Depends(get_current_user),
+):
     with get_db_connection() as conn:
         row = conn.execute(
-            "SELECT storage_path, video_url FROM videos WHERE id = %s",
-            (video_id,),
+            "SELECT storage_path, video_url FROM videos WHERE id = %s AND user_id = %s",
+            (video_id, current_user["id"]),
         ).fetchone()
 
     if not row:
@@ -1217,11 +1262,14 @@ def stream_video(video_id: str):
 
 
 @router.delete("/{video_id}")
-def delete_video(video_id: str):
+def delete_video(
+    video_id: str,
+    current_user: dict = Depends(get_current_user),
+):
     with get_db_connection() as conn:
         row = conn.execute(
-            "SELECT id, storage_path FROM videos WHERE id = %s",
-            (video_id,),
+            "SELECT id, storage_path FROM videos WHERE id = %s AND user_id = %s",
+            (video_id, current_user["id"]),
         ).fetchone()
 
         if not row:
@@ -1231,7 +1279,10 @@ def delete_video(video_id: str):
             )
 
         storage_path = row.get("storage_path") or ""
-        conn.execute("DELETE FROM videos WHERE id = %s", (video_id,))
+        conn.execute(
+            "DELETE FROM videos WHERE id = %s AND user_id = %s",
+            (video_id, current_user["id"]),
+        )
         conn.commit()
 
     delete_video_from_supabase(storage_path)

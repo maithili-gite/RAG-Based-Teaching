@@ -14,13 +14,13 @@ import './SettingsPage.css'
 const AI_STACK = [
   { name: 'Groq Whisper large-v3-turbo', role: 'Cloud audio transcription + timestamps' },
   { name: 'FastEmbed BAAI/bge-small-en-v1.5', role: '384-dim CPU vector embeddings' },
-  { name: 'Supabase PostgreSQL + pgvector', role: 'Hybrid cosine + full-text retrieval' },
-  { name: 'Groq LLM + SSE Streaming', role: 'Grounded Q&A + study notes synthesis' },
-  { name: 'FFmpeg + fpdf2 + Mermaid', role: 'Slide keyframes, diagrams & PDF notes' },
+  { name: 'Supabase PostgreSQL + pgvector', role: 'Per-user isolation + hybrid search' },
+  { name: 'Groq LLM + Multi-Turn Context', role: 'Streaming RAG Q&A + extracted facts' },
+  { name: 'FFmpeg + Pillow + fpdf2', role: 'Real PNG diagrams, slide frames & PDF' },
 ]
 
 export default function SettingsPage() {
-  const { user, isConfigured, signOut } = useAuth()
+  const { user, signOut } = useAuth()
   const [backendStatus, setBackendStatus] = useState('checking')
   const [backendMessage, setBackendMessage] = useState('Checking backend connection...')
   const [latencyMs, setLatencyMs] = useState(null)
@@ -55,7 +55,7 @@ export default function SettingsPage() {
       <div className="page-header">
         <h1 className="page-title">Settings &amp; Account</h1>
         <p className="page-subtitle">
-          Manage SSO authentication, monitor live RAG backend health, and inspect your cloud AI stack.
+          Manage your Supabase account, monitor live RAG backend health, and inspect your cloud AI stack.
         </p>
       </div>
 
@@ -66,8 +66,8 @@ export default function SettingsPage() {
               <IconUser size={20} />
             </span>
             <div>
-              <h2>Account &amp; SSO Profile</h2>
-              <p>{isConfigured ? 'Supabase Auth enabled' : 'Guest Workspace Mode'}</p>
+              <h2>User Account</h2>
+              <p>Saved in Supabase PostgreSQL (private per-user videos)</p>
             </div>
           </div>
 
@@ -77,7 +77,7 @@ export default function SettingsPage() {
                 user ? 'status-connected' : 'status-checking'
               }`}
             >
-              {user ? 'Signed In (SSO)' : 'Guest Mode'}
+              {user ? 'Signed In' : 'Not Signed In'}
             </span>
             {user ? (
               <button type="button" className="btn btn-outline" onClick={signOut}>
@@ -85,14 +85,14 @@ export default function SettingsPage() {
               </button>
             ) : (
               <Link to="/login" className="btn btn-dark">
-                Sign In / Sign Up
+                Sign In / Register
               </Link>
             )}
           </div>
           <p className="settings-detail-text">
             {user
-              ? `Signed in as ${user.user_metadata?.full_name || user.email}`
-              : 'You can use all lecture upload, preview, RAG chat, and PDF notes features without signing in, or link Google/GitHub SSO via Supabase Auth.'}
+              ? `Signed in as ${user.full_name} (${user.email}). Your uploaded videos, transcripts, and chat history are private to your account.`
+              : 'Sign in or register to manage your own private lecture videos and study notes.'}
           </p>
         </section>
 

@@ -1,33 +1,23 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
 import {
   IconArrowRight,
   IconChat,
-  IconGitHub,
-  IconGoogle,
   IconSparkles,
 } from '../../components/Icons/Icons'
 import './AuthPages.css'
 
 export default function LoginPage() {
   const navigate = useNavigate()
-  const { isConfigured, signInWithProvider, signInWithEmail } = useAuth()
+  const location = useLocation()
+  const { signIn } = useAuth()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
 
-  const handleOAuth = async (provider) => {
-    setError('')
-    setSubmitting(true)
-    try {
-      await signInWithProvider(provider)
-    } catch (err) {
-      setError(err.message || `Failed to start ${provider} sign-in.`)
-      setSubmitting(false)
-    }
-  }
+  const destination = location.state?.from?.pathname || '/dashboard'
 
   const handleSubmit = async (e) => {
     e.preventDefault()
@@ -38,10 +28,12 @@ export default function LoginPage() {
     setError('')
     setSubmitting(true)
     try {
-      await signInWithEmail(email.trim(), password)
-      navigate('/dashboard')
+      await signIn(email.trim(), password)
+      navigate(destination, { replace: true })
     } catch (err) {
-      setError(err.message || 'Sign-in failed.')
+      setError(
+        err.response?.data?.detail || err.message || 'Invalid email or password.',
+      )
     } finally {
       setSubmitting(false)
     }
@@ -61,11 +53,11 @@ export default function LoginPage() {
         </Link>
 
         <div className="auth-showcase-body">
-          <span className="auth-pill">AI-Powered Lecture Companion</span>
-          <h1>Turn Every Lecture Into Grounded Answers &amp; Study Notes</h1>
+          <span className="auth-pill">Personal Academic Workspace</span>
+          <h1>Your Private Lecture Library, Grounded Answers &amp; PDF Notes</h1>
           <p className="auth-showcase-lead">
-            Query hours of recorded lectures with instant, citation-backed responses
-            pinned to exact video timestamps and downloadable PDF notes.
+            Every registered account has its own private Supabase video library,
+            chat context, slide keyframes, and real diagram PDF study guides.
           </p>
 
           <div className="auth-preview-card">
@@ -83,14 +75,14 @@ export default function LoginPage() {
             </p>
             <div className="auth-preview-chips">
               <span>14:18 - 15:04</span>
-              <span>Slide Keyframe</span>
+              <span>Video Diagrams &amp; PDF</span>
             </div>
           </div>
         </div>
 
         <div className="auth-showcase-footer">
-          <span>Academic Workspace</span>
-          <span>Supabase SSO Ready</span>
+          <span>Private Per-User Storage</span>
+          <span>Saved in Supabase</span>
         </div>
       </section>
 
@@ -101,45 +93,14 @@ export default function LoginPage() {
               Sign In
             </Link>
             <Link to="/signup" className="auth-tab">
-              Sign Up
+              Register
             </Link>
           </div>
 
           <div className="auth-card-header">
             <h2>Welcome back</h2>
-            <p>Sign in to your academic workspace</p>
+            <p>Sign in with your registered email and password</p>
           </div>
-
-          <div className="sso-buttons-grid">
-            <button
-              type="button"
-              className="btn btn-outline sso-btn"
-              onClick={() => handleOAuth('google')}
-              disabled={submitting}
-            >
-              <IconGoogle size={16} />
-              <span>Google</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-outline sso-btn"
-              onClick={() => handleOAuth('github')}
-              disabled={submitting}
-            >
-              <IconGitHub size={16} />
-              <span>GitHub</span>
-            </button>
-          </div>
-
-          <div className="auth-divider">or continue with email</div>
-
-          {!isConfigured && (
-            <div className="auth-notice info">
-              SSO is optional. Add <code>VITE_SUPABASE_URL</code> &amp;{' '}
-              <code>VITE_SUPABASE_ANON_KEY</code> in Vercel to enable Supabase Auth, or
-              continue directly into the workspace below.
-            </div>
-          )}
 
           {error && (
             <div className="auth-notice error" role="alert">
@@ -184,10 +145,10 @@ export default function LoginPage() {
 
           <div className="auth-links-footer">
             <span>
-              Don&apos;t have an account? <Link to="/signup">Create one</Link>
+              Don&apos;t have an account? <Link to="/signup">Register now</Link>
             </span>
-            <Link to="/dashboard" className="auth-guest-link">
-              Continue directly to Workspace &rarr;
+            <Link to="/" className="auth-guest-link">
+              &larr; Back to Home
             </Link>
           </div>
         </div>

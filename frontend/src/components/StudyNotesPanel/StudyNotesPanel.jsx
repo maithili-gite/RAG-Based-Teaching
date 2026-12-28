@@ -1,17 +1,10 @@
 import { useEffect, useState } from 'react'
-import mermaid from 'mermaid'
 import {
   downloadVideoNotesPdf,
   generateVideoNotes,
 } from '../../services/api'
 import { IconClock, IconSparkles, IconTranscript } from '../Icons/Icons'
 import './StudyNotesPanel.css'
-
-mermaid.initialize({
-  startOnLoad: false,
-  theme: 'neutral',
-  securityLevel: 'strict',
-})
 
 export default function StudyNotesPanel({
   videoId,
@@ -21,39 +14,14 @@ export default function StudyNotesPanel({
   compact = false,
 }) {
   const [notesData, setNotesData] = useState(null)
-  const [mermaidSvg, setMermaidSvg] = useState('')
   const [isGenerating, setIsGenerating] = useState(false)
   const [isDownloading, setIsDownloading] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
     setNotesData(null)
-    setMermaidSvg('')
     setError('')
   }, [videoId])
-
-  useEffect(() => {
-    let active = true
-    const diagram = notesData?.notes?.mermaid_diagram
-    if (!diagram) {
-      setMermaidSvg('')
-      return
-    }
-
-    const renderDiagram = async () => {
-      try {
-        const renderId = `notes_mermaid_${Date.now()}`
-        const { svg } = await mermaid.render(renderId, diagram)
-        if (active) setMermaidSvg(svg)
-      } catch {
-        if (active) setMermaidSvg('')
-      }
-    }
-    renderDiagram()
-    return () => {
-      active = false
-    }
-  }, [notesData])
 
   const handleGenerate = async () => {
     if (!videoId || !canGenerate || isGenerating) return
@@ -96,13 +64,16 @@ export default function StudyNotesPanel({
       link.remove()
       URL.revokeObjectURL(url)
     } catch (err) {
-      setError(
-        err.response?.data?.detail || 'Failed to export PDF notes.',
-      )
+      setError(err.response?.data?.detail || 'Failed to export PDF notes.')
     } finally {
       setIsDownloading(false)
     }
   }
+
+  const facts =
+    notesData?.notes?.facts_from_video ||
+    notesData?.notes?.key_concepts ||
+    []
 
   return (
     <div className={`study-notes-panel ${compact ? 'compact' : ''}`}>
@@ -114,7 +85,7 @@ export default function StudyNotesPanel({
           onClick={handleGenerate}
         >
           <IconSparkles size={15} />
-          <span>{isGenerating ? 'Generating...' : 'Generate Notes & Slides'}</span>
+          <span>{isGenerating ? 'Extracting Notes & Diagrams...' : 'Generate Notes & Diagrams'}</span>
         </button>
         <button
           type="button"
@@ -123,7 +94,7 @@ export default function StudyNotesPanel({
           onClick={handleDownloadPdf}
         >
           <IconTranscript size={15} />
-          <span>{isDownloading ? 'Exporting PDF...' : 'Download PDF'}</span>
+          <span>{isDownloading ? 'Building PDF...' : 'Download PDF'}</span>
         </button>
       </div>
 
@@ -138,8 +109,8 @@ export default function StudyNotesPanel({
           <IconSparkles size={20} />
           <p>
             {canGenerate
-              ? 'Generate structured AI study notes, concept flow diagrams, and slide keyframes, then download as a styled PDF.'
-              : 'Complete video transcription first to generate study notes and PDF.'}
+              ? 'Extract timestamped facts, real concept flow diagrams, and slide/diagram frames directly from this video, then download as a PDF.'
+              : 'Complete video transcription first to generate visual study notes and PDF.'}
           </p>
         </div>
       ) : (
@@ -151,31 +122,33 @@ export default function StudyNotesPanel({
             </section>
           )}
 
-          {notesData.notes?.key_concepts?.length > 0 && (
+          {facts.length > 0 && (
             <section className="notes-block">
-              <h3>Key Concepts</h3>
+              <h3>Key Facts Extracted From Video</h3>
               <ul>
-                {notesData.notes.key_concepts.map((item, idx) => (
+                {facts.map((item, idx) => (
                   <li key={idx}>{item}</li>
                 ))}
               </ul>
             </section>
           )}
 
-          {notesData.notes?.takeaways?.length > 0 && (
+          {notesData.notes?.diagram_image_base64 && (
             <section className="notes-block">
-              <h3>Study Takeaways</h3>
-              <ol>
-                {notesData.notes.takeaways.map((item, idx) => (
-                  <li key={idx}>{item}</li>
-                ))}
-              </ol>
+              <h3>Lecture Concept Flow Diagram</h3>
+              <div className="rendered-diagram-wrap">
+                <img
+                  src={`data:image/png;base64,${notesData.notes.diagram_image_base64}`}
+                  alt={notesData.notes.diagram_title || 'Lecture Concept Flow Diagram'}
+                  className="rendered-diagram-img"
+                />
+              </div>
             </section>
           )}
 
           {notesData.keyframes?.length > 0 && (
             <section className="notes-block">
-              <h3>Lecture Slide Keyframes</h3>
+              <h3>Visual Slides &amp; Frames Extracted From Video</h3>
               <div className="keyframes-grid">
                 {notesData.keyframes.map((kf, idx) => (
                   <div key={idx} className="keyframe-card">
@@ -183,6 +156,9 @@ export default function StudyNotesPanel({
                       src={`data:image/jpeg;base64,${kf.image_base64}`}
                       alt={`Lecture frame at ${kf.label}`}
                     />
+                    {kf.caption && (
+                      <p className="keyframe-caption">&ldquo;{kf.caption}&rdquo;</p>
+                    )}
                     {onJumpToTimestamp ? (
                       <button
                         type="button"
@@ -204,19 +180,14 @@ export default function StudyNotesPanel({
             </section>
           )}
 
-          {notesData.notes?.mermaid_diagram && (
+          {notesData.notes?.takeaways?.length > 0 && (
             <section className="notes-block">
-              <h3>Concept Flow Diagram</h3>
-              {mermaidSvg ? (
-                <div
-                  className="mermaid-svg-container"
-                  dangerouslySetInnerHTML={{ __html: mermaidSvg }}
-                />
-              ) : (
-                <pre className="mermaid-code-fallback">
-                  {notesData.notes.mermaid_diagram}
-                </pre>
-              )}
+              <h3>Study Takeaways</h3>
+              <ol>
+                {notesData.notes.takeaways.map((item, idx) => (
+                  <li key={idx}>{item}</li>
+                ))}
+              </ol>
             </section>
           )}
         </div>

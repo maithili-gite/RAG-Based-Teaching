@@ -133,25 +133,22 @@
   background-color: var(--color-cyan);
 }
 
-.mermaid-svg-container {
+.rendered-diagram-wrap {
   background-color: var(--color-white);
   border: 1px solid var(--color-border);
-  border-radius: 6px;
-  padding: 0.5rem;
-  overflow-x: auto;
+  border-radius: 8px;
+  overflow: hidden;
 }
 
-.mermaid-svg-container svg {
-  max-width: 100%;
+.rendered-diagram-img {
+  width: 100%;
   height: auto;
+  display: block;
 }
 
-.mermaid-code-fallback {
+.keyframe-caption {
   margin: 0;
-  padding: 0.65rem;
-  border-radius: 6px;
-  background-color: var(--color-white);
-  border: 1px solid var(--color-border);
-  font-size: 0.78rem;
-  overflow-x: auto;
+  font-size: 0.76rem;
+  color: var(--color-text-secondary);
+  line-height: 1.35;
 }

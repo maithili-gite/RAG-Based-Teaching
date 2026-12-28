@@ -39,9 +39,9 @@ export default function AppLayout({ children }) {
 
   const pageLabel = PAGE_LABELS[location.pathname] || 'Academic Workspace'
   const userLabel =
-    user?.user_metadata?.full_name ||
+    user?.full_name ||
     user?.email ||
-    'Sign in (SSO)'
+    'Sign In'
 
   return (
     <div className="app-shell">
@@ -82,7 +82,7 @@ export default function AppLayout({ children }) {
             <Link
               to={user ? '/settings' : '/login'}
               className="topbar-user-pill"
-              title={user ? 'View account settings' : 'Sign in with Google / GitHub SSO'}
+              title={user ? 'View account settings' : 'Sign in to your account'}
             >
               <span className="user-avatar-circle">
                 <IconUser size={15} />
