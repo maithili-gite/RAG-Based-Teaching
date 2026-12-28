@@ -29,7 +29,7 @@ def _clean_text(val: str) -> str:
 
 def _extract_topic_phrase(question: str) -> str:
     cleaned = re.sub(
-        r"\b(ask me|give me|create|generate|make|start|play|show|extract|some|an?|the|with|about|for|on|of|from|related to|based on|interactive|practice|quick|fun|study|this video|the video|this lecture|the lecture|this pdf|attached|notes|mcqs?|multiple choice|questions?|quiz|test me|flashcards?|flip cards?|revision cards?|match(?:ing)? game|pair game|true\s*(?:or|/)\s*false|lightning game|game|slides?|slide deck|diagrams?)\b",
+        r"\b(ask me|give me|create|generate|make|start|play|show|extract|some|another|more|new|next|different|again|one more|an?|the|with|about|for|on|of|from|related to|based on|interactive|practice|quick|fun|study|this video|the video|this lecture|the lecture|this pdf|attached|notes|mcqs?|multiple choice|questions?|quiz(?:zes)?|test me|flashcards?|flip cards?|revision cards?|match(?:ing)? game|pair game|true\s*(?:or|/)\s*false|lightning game|game|slides?|slide deck|diagrams?)\b",
         " ",
         question or "",
         flags=re.IGNORECASE,
@@ -40,17 +40,19 @@ def _extract_topic_phrase(question: str) -> str:
 
 def detect_chat_activity_request(question: str) -> Optional[dict]:
     """
-    Detect requests for playable in-chat learning activities:
-    - Interactive MCQ Quiz (`quiz`)
-    - Flip Flashcards (`flashcards`)
-    - Term-Match Game (`match_game`)
-    - True/False Lightning Game (`true_false`)
-    - Presentation Slides & Diagram Preview (`slides_pack`)
+    Detect requests for playable in-chat learning activities across natural phrasings
+    (e.g. 'give me another quiz', 'ask me mcq', 'play a game', 'flashcards', 'true/false').
     """
     q = (question or "").strip()
     if not q:
         return None
     low = q.lower()
+
+    # Do not intercept result-review messages or pure definitional queries
+    if re.search(r"\b(quiz result|game result|scored\s+\d+/\d+|explain the concepts i should revise)\b", low):
+        return None
+    if re.match(r"^(?:what|why|how|define)\s+(?:is|are|does)\s+(?:a\s+)?(?:quiz|mcq|flashcard|game)\b", low):
+        return None
 
     # Do not intercept PDF export commands (handled by detect_topic_pdf_request)
     if "pdf" in low and re.search(
@@ -60,11 +62,11 @@ def detect_chat_activity_request(question: str) -> Optional[dict]:
 
     topic = _extract_topic_phrase(q)
 
-    if re.search(r"\b(true\s*(?:or|/)\s*false|lightning\s+game|rapid\s*fire)\b", low):
+    if re.search(r"\b(true\s*(?:or|/)\s*false|lightning\s+game|rapid\s*fire|t\s*/\s*f\s+game)\b", low):
         return {"kind": "true_false", "topic": topic}
 
     if re.search(
-        r"\b(match(?:ing)?\s+game|pair\s+game|play\s+(?:a\s+)?game|concept\s+game|learning\s+game|word\s+game)\b",
+        r"\b(match(?:ing)?\s+(?:game|pairs?)|pair\s+game|(?:play|start|another|new|fun)\s+(?:a\s+|an\s+|another\s+)?(?:study\s+|concept\s+|word\s+|learning\s+)?game|let'?s\s+play)\b",
         low,
     ):
         return {"kind": "match_game", "topic": topic}
@@ -73,13 +75,13 @@ def detect_chat_activity_request(question: str) -> Optional[dict]:
         return {"kind": "flashcards", "topic": topic}
 
     if re.search(
-        r"\b(mcqs?|multiple\s+choice|quiz\s+me|test\s+me|practice\s+quiz|start\s+quiz|create\s+(?:a\s+)?quiz|give\s+me\s+(?:a\s+)?quiz)\b",
+        r"\b(mcqs?|multiple[\s-]choice|quiz(?:zes)?|test\s+me|practice\s+questions?|(?:ask|give)\s+me\s+(?:\w+\s+){0,3}questions?)\b",
         low,
     ):
         return {"kind": "quiz", "topic": topic}
 
     if re.search(
-        r"\b(extract|show|get|create|generate)\s+(?:visual\s+|best\s+)?slides?\b",
+        r"\b(extract|show|get|create|generate)\s+(?:\w+\s+){0,2}slides?\b",
         low,
     ):
         return {"kind": "slides_pack", "topic": topic}
@@ -229,8 +231,21 @@ def generate_interactive_chat_widget(
         "(translate any Hindi/Hinglish speech cleanly into English, never use markdown stars **).\n"
         + prompts[kind]
     )
+    recent_history_hint = ""
+    if history:
+        prior_qs = [
+            f"- {t['content'][:160]}"
+            for t in history[-4:]
+            if t.get("role") in ("user", "assistant") and (t.get("content") or "").strip()
+        ]
+        if prior_qs:
+            recent_history_hint = (
+                "\nGenerate fresh questions/items (do not repeat identical questions from recent turns).\n"
+            )
+
     user_prompt = (
-        f"Topic: {title}\n\n"
+        f"Topic: {title}\n"
+        f"{recent_history_hint}\n"
         + (
             f"Grounded Source Material (use ONLY accurate facts & timestamps from this):\n{source_material}\n\n"
             if source_material
