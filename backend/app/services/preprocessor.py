@@ -40,7 +40,7 @@ def clean_transcript_segments(segments: list[dict]) -> list[dict]:
 def chunk_transcript_segments(
     video_id: str,
     segments: list[dict],
-    max_chars: int = 500,
+    max_chars: int = 1100,
     overlap_segments: int = 1,
 ) -> list[dict]:
     """
@@ -97,7 +97,7 @@ def chunk_transcript_segments(
 def preprocess_and_chunk_transcript_data(
     video_id: str,
     transcript_data: dict,
-    max_chars: int = 500,
+    max_chars: int = 1100,
     overlap_segments: int = 1,
 ) -> list[dict]:
     """
@@ -129,7 +129,7 @@ def preprocess_and_chunk_transcript(
     video_id: str,
     transcript_path: Path,
     output_chunks_path: Path | None = None,
-    max_chars: int = 500,
+    max_chars: int = 1100,
     overlap_segments: int = 1,
 ) -> list[dict]:
     """File-based compatibility wrapper around preprocess_and_chunk_transcript_data."""

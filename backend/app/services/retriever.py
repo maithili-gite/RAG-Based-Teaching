@@ -69,8 +69,9 @@ def search_similar_chunks(
     top_k: int = 4,
 ) -> list[dict]:
     """
-    Embed the query with FastEmbed and query Supabase `video_chunks` using
-    pgvector cosine distance (`<=>`), filtered by `video_id` when provided.
+    Hybrid search combining FastEmbed + Supabase pgvector cosine similarity (`<=>`)
+    with PostgreSQL full-text search (`tsvector` + `websearch_to_tsquery`) for
+    higher accuracy on exact technical terms, formulas, and acronyms.
     """
     clean_query = (query or "").strip()
     if not clean_query:
@@ -78,11 +79,12 @@ def search_similar_chunks(
 
     query_vector = generate_embedding(clean_query)
     limit = max(1, top_k)
+    candidate_limit = max(12, limit * 3)
 
     try:
         with get_db_connection() as conn:
             if video_id:
-                rows = conn.execute(
+                vec_rows = conn.execute(
                     """
                     SELECT
                         id,
@@ -97,10 +99,10 @@ def search_similar_chunks(
                     ORDER BY embedding <=> %s::vector ASC
                     LIMIT %s
                     """,
-                    (query_vector, video_id, query_vector, limit),
+                    (query_vector, video_id, query_vector, candidate_limit),
                 ).fetchall()
             else:
-                rows = conn.execute(
+                vec_rows = conn.execute(
                     """
                     SELECT
                         id,
@@ -115,26 +117,76 @@ def search_similar_chunks(
                     ORDER BY embedding <=> %s::vector ASC
                     LIMIT %s
                     """,
-                    (query_vector, query_vector, limit),
+                    (query_vector, query_vector, candidate_limit),
                 ).fetchall()
+
+            fts_scores: dict[str, float] = {}
+            try:
+                if video_id:
+                    fts_rows = conn.execute(
+                        """
+                        SELECT
+                            id,
+                            ts_rank_cd(
+                                to_tsvector('english', content),
+                                websearch_to_tsquery('english', %s)
+                            ) AS kw_rank
+                        FROM video_chunks
+                        WHERE video_id = %s
+                          AND to_tsvector('english', content) @@ websearch_to_tsquery('english', %s)
+                        ORDER BY kw_rank DESC
+                        LIMIT %s
+                        """,
+                        (clean_query, video_id, clean_query, candidate_limit),
+                    ).fetchall()
+                else:
+                    fts_rows = conn.execute(
+                        """
+                        SELECT
+                            id,
+                            ts_rank_cd(
+                                to_tsvector('english', content),
+                                websearch_to_tsquery('english', %s)
+                            ) AS kw_rank
+                        FROM video_chunks
+                        WHERE to_tsvector('english', content) @@ websearch_to_tsquery('english', %s)
+                        ORDER BY kw_rank DESC
+                        LIMIT %s
+                        """,
+                        (clean_query, clean_query, candidate_limit),
+                    ).fetchall()
+                if fts_rows:
+                    max_rank = max(float(r["kw_rank"] or 0.0) for r in fts_rows) or 1.0
+                    for r in fts_rows:
+                        fts_scores[r["id"]] = float(r["kw_rank"] or 0.0) / max_rank
+            except Exception as fts_exc:
+                logger.debug("Full-text keyword boost skipped: %s", fts_exc)
     except Exception as exc:
         raise VectorStoreError(f"pgvector similarity search failed: {exc}") from exc
 
-    matches: list[dict] = []
-    for row in rows:
+    scored_matches: list[tuple[float, dict]] = []
+    for row in vec_rows:
         dist = float(row["distance"]) if row["distance"] is not None else 1.0
-        matches.append(
-            {
-                "chunk_id": row["id"],
-                "video_id": row["video_id"],
-                "chunk_index": row["chunk_index"],
-                "text": row["content"],
-                "content": row["content"],
-                "start_time": float(row["start_time"]),
-                "end_time": float(row["end_time"]),
-                "distance": round(dist, 4),
-                "similarity_score": round(1.0 - dist, 4),
-            }
+        sim = 1.0 - dist
+        kw_boost = 0.15 * fts_scores.get(row["id"], 0.0)
+        combined = sim + kw_boost
+        scored_matches.append(
+            (
+                combined,
+                {
+                    "chunk_id": row["id"],
+                    "video_id": row["video_id"],
+                    "chunk_index": row["chunk_index"],
+                    "text": row["content"],
+                    "content": row["content"],
+                    "start_time": float(row["start_time"]),
+                    "end_time": float(row["end_time"]),
+                    "distance": round(dist, 4),
+                    "similarity_score": round(sim, 4),
+                    "hybrid_score": round(combined, 4),
+                },
+            )
         )
 
-    return matches
+    scored_matches.sort(key=lambda item: item[0], reverse=True)
+    return [item[1] for item in scored_matches[:limit]]

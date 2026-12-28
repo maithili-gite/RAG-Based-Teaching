@@ -117,6 +117,12 @@ def init_db() -> None:
             ON video_chunks USING hnsw (embedding vector_cosine_ops);
             """
         )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_video_chunks_fts
+            ON video_chunks USING gin (to_tsvector('english', content));
+            """
+        )
 
         conn.execute(
             """

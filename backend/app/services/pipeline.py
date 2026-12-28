@@ -1,11 +1,12 @@
 import json
 import logging
 import tempfile
+import threading
 from pathlib import Path
 from typing import Optional
 
 from app.database import get_db_connection
-from app.services.embedder import generate_embeddings_for_chunks
+from app.services.embedder import generate_embeddings_for_chunks, get_embedding_model
 from app.services.preprocessor import preprocess_and_chunk_transcript_data
 from app.services.retriever import store_video_chunks_in_pgvector
 from app.services.storage import download_video_to_temp
@@ -105,6 +106,8 @@ def run_full_video_pipeline(
 
             logger.info("[Pipeline %s] Stage 2/5: Groq Whisper transcription", video_id)
             _set_status(video_id, STATUS_TRANSCRIBING)
+            # Pre-warm FastEmbed in parallel while Groq transcribes audio
+            threading.Thread(target=get_embedding_model, daemon=True).start()
             transcript_data = transcribe_audio_with_whisper(
                 video_id=video_id,
                 audio_path=temp_audio_path,

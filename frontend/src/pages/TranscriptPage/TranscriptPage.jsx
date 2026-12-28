@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { getTranscript, getVideos } from '../../services/api'
 import EmptyState from '../../components/EmptyState/EmptyState'
+import StudyNotesPanel from '../../components/StudyNotesPanel/StudyNotesPanel'
 import { IconSearch, IconTranscript, IconClock } from '../../components/Icons/Icons'
 import './TranscriptPage.css'
 
@@ -147,6 +148,16 @@ export default function TranscriptPage() {
           />
         </div>
       </div>
+
+      {selectedVideoId && transcriptState.status === 'success' && (
+        <div className="card transcript-notes-card">
+          <StudyNotesPanel
+            videoId={selectedVideoId}
+            videoTitle={videos.find((v) => v.id === selectedVideoId)?.title}
+            canGenerate
+          />
+        </div>
+      )}
 
       <div className="card transcript-content-card">
         {transcriptState.loading ? (

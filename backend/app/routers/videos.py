@@ -14,7 +14,7 @@ from fastapi import (
     UploadFile,
     status,
 )
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 from app.database import ACTIVE_PROCESSING_STATUSES, get_db_connection
@@ -23,6 +23,12 @@ from app.services.embedder import (
     EMBEDDING_MODEL,
     EmbeddingError,
     generate_embeddings_for_chunks,
+)
+from app.services.notes import (
+    NotesGenerationError,
+    build_study_notes_pdf,
+    extract_lecture_keyframes,
+    generate_structured_study_notes,
 )
 from app.services.pipeline import run_full_video_pipeline
 from app.services.preprocessor import (
@@ -71,6 +77,12 @@ class SearchRequest(BaseModel):
     query: str = Field(..., min_length=1)
     video_id: Optional[str] = None
     top_k: int = Field(default=4, ge=1, le=20)
+
+
+class NotesPdfRequest(BaseModel):
+    notes: Optional[dict] = None
+    keyframes: Optional[list[dict]] = None
+    include_keyframes: bool = True
 
 
 def _parse_json_field(raw) -> Optional[dict]:
@@ -584,7 +596,7 @@ def get_video_transcript(video_id: str):
 @router.post("/{video_id}/chunk")
 def chunk_video_transcript(
     video_id: str,
-    max_chars: int = Query(default=500, ge=100, le=4000),
+    max_chars: int = Query(default=1100, ge=100, le=4000),
     overlap_segments: int = Query(default=1, ge=0, le=5),
     force: bool = Query(default=False),
 ):
@@ -1015,6 +1027,130 @@ def search_videos(payload: SearchRequest):
         "result_count": len(matches),
         "results": matches,
     }
+
+
+@router.post("/{video_id}/notes")
+def generate_video_notes(
+    video_id: str,
+    include_keyframes: bool = Query(default=True),
+):
+    with get_db_connection() as conn:
+        row = conn.execute(
+            "SELECT id, title, duration, storage_path, video_url, transcript_json FROM videos WHERE id = %s",
+            (video_id,),
+        ).fetchone()
+
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Video not found.",
+        )
+
+    transcript_data = _parse_json_field(row.get("transcript_json"))
+    if not transcript_data:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Transcript is not available yet. Complete transcription first.",
+        )
+
+    try:
+        notes = generate_structured_study_notes(
+            video_title=row["title"],
+            transcript_data=transcript_data,
+        )
+    except NotesGenerationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+
+    keyframes = (
+        extract_lecture_keyframes(
+            storage_path=row.get("storage_path") or "",
+            video_url=row.get("video_url") or "",
+            duration=row.get("duration"),
+            transcript_data=transcript_data,
+            count=3,
+        )
+        if include_keyframes
+        else []
+    )
+
+    return {
+        "status": "success",
+        "video_id": video_id,
+        "title": row["title"],
+        "notes": notes,
+        "keyframes": keyframes,
+    }
+
+
+@router.post("/{video_id}/notes/pdf")
+def export_video_notes_pdf(
+    video_id: str,
+    payload: Optional[NotesPdfRequest] = None,
+):
+    with get_db_connection() as conn:
+        row = conn.execute(
+            "SELECT id, title, duration, storage_path, video_url, transcript_json FROM videos WHERE id = %s",
+            (video_id,),
+        ).fetchone()
+
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Video not found.",
+        )
+
+    notes = payload.notes if payload and payload.notes else None
+    keyframes = payload.keyframes if payload and payload.keyframes is not None else None
+
+    if notes is None:
+        transcript_data = _parse_json_field(row.get("transcript_json"))
+        if not transcript_data:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Transcript is not available yet. Complete transcription first.",
+            )
+        try:
+            notes = generate_structured_study_notes(
+                video_title=row["title"],
+                transcript_data=transcript_data,
+            )
+        except NotesGenerationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=str(exc),
+            ) from exc
+
+        if keyframes is None and (not payload or payload.include_keyframes):
+            keyframes = extract_lecture_keyframes(
+                storage_path=row.get("storage_path") or "",
+                video_url=row.get("video_url") or "",
+                duration=row.get("duration"),
+                transcript_data=transcript_data,
+                count=3,
+            )
+
+    pdf_bytes = build_study_notes_pdf(
+        video_title=row["title"],
+        notes=notes,
+        keyframes=keyframes or [],
+    )
+    safe_filename = (
+        "".join(ch if ch.isalnum() or ch in (" ", "-", "_") else "_" for ch in row["title"])
+        .strip()
+        .replace(" ", "_")
+        or "lecture_notes"
+    )
+
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_filename}_notes.pdf"'
+        },
+    )
 
 
 @router.get("")

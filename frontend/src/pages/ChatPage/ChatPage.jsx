@@ -9,6 +9,7 @@ import {
   getVideos,
 } from '../../services/api'
 import EmptyState from '../../components/EmptyState/EmptyState'
+import StudyNotesPanel from '../../components/StudyNotesPanel/StudyNotesPanel'
 import { IconChat, IconSend, IconClock, IconVideo } from '../../components/Icons/Icons'
 import './ChatPage.css'
 
@@ -38,6 +39,7 @@ export default function ChatPage() {
   const [isAsking, setIsAsking] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
   const [activeTimestamp, setActiveTimestamp] = useState(null)
+  const [sideTab, setSideTab] = useState('sources')
 
   useEffect(() => {
     let active = true
@@ -500,15 +502,44 @@ export default function ChatPage() {
 
           <div className="card chat-sources-panel">
             <div className="sources-header">
-              <h2>Sources &amp; Timestamps</h2>
+              <div className="side-tabs-row" role="tablist" aria-label="Lecture side panel">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sideTab === 'sources'}
+                  className={`side-tab-btn ${sideTab === 'sources' ? 'active' : ''}`}
+                  onClick={() => setSideTab('sources')}
+                >
+                  Sources &amp; Timestamps
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sideTab === 'notes'}
+                  className={`side-tab-btn ${sideTab === 'notes' ? 'active' : ''}`}
+                  onClick={() => setSideTab('notes')}
+                >
+                  PDF Notes &amp; Slides
+                </button>
+              </div>
               <p>
-                {mode === 'general' || !selectedVideoId
-                  ? 'General AI mode does not use video sources'
-                  : 'Referenced lecture segments for video-grounded answers'}
+                {sideTab === 'notes'
+                  ? 'Generate AI study notes, slide keyframes, and concept diagrams'
+                  : mode === 'general' || !selectedVideoId
+                    ? 'General AI mode does not use video sources'
+                    : 'Referenced lecture segments for video-grounded answers'}
               </p>
             </div>
 
-            {mode === 'general' || !selectedVideoId ? (
+            {sideTab === 'notes' ? (
+              <StudyNotesPanel
+                videoId={selectedVideoId}
+                videoTitle={selectedVideo?.title}
+                canGenerate={Boolean(selectedVideoId) && (isVideoReady || selectedVideo?.processing_status === 'Transcription Completed' || selectedVideo?.processing_status === 'Chunking completed' || selectedVideo?.processing_status === 'Embeddings generated')}
+                onJumpToTimestamp={handleJumpToTimestamp}
+                compact
+              />
+            ) : mode === 'general' || !selectedVideoId ? (
               <div className="sources-empty">
                 <IconChat size={22} />
                 <p>

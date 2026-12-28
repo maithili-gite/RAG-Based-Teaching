@@ -62,7 +62,8 @@
   border-color: var(--color-navy-secondary);
 }
 
-.transcript-content-card {
+.transcript-content-card,
+.transcript-notes-card {
   padding: 1.25rem;
 }
 

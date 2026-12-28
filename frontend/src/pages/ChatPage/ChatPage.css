@@ -303,6 +303,32 @@
   color: var(--color-text-secondary);
 }
 
+.side-tabs-row {
+  display: inline-flex;
+  gap: 0.35rem;
+  margin-bottom: 0.45rem;
+  background-color: var(--color-bg-light);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: 0.2rem;
+}
+
+.side-tab-btn {
+  border: none;
+  background: transparent;
+  padding: 0.35rem 0.65rem;
+  border-radius: 6px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.side-tab-btn.active {
+  background-color: var(--color-navy-dark);
+  color: var(--color-cyan);
+}
+
 .sources-empty {
   flex: 1;
   display: flex;

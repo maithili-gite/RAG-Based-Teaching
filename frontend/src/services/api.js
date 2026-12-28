@@ -4,7 +4,7 @@ const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000
 
 const apiClient = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 10000,
+  timeout: 60000,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -198,6 +198,22 @@ export const getGeneralChatHistory = async () => {
 
 export const getTranscript = async (videoId) => {
   const response = await apiClient.get(`/api/videos/${videoId}/transcript`)
+  return response.data
+}
+
+export const generateVideoNotes = async (videoId, includeKeyframes = true) => {
+  const response = await apiClient.post(`/api/videos/${videoId}/notes`, null, {
+    params: { include_keyframes: includeKeyframes },
+    timeout: 120000,
+  })
+  return response.data
+}
+
+export const downloadVideoNotesPdf = async (videoId, payload = {}) => {
+  const response = await apiClient.post(`/api/videos/${videoId}/notes/pdf`, payload, {
+    responseType: 'blob',
+    timeout: 120000,
+  })
   return response.data
 }
 

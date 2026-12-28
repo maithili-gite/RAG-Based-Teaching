@@ -37,6 +37,9 @@ CREATE INDEX IF NOT EXISTS idx_video_chunks_video_id
 CREATE INDEX IF NOT EXISTS idx_video_chunks_embedding_hnsw
     ON video_chunks USING hnsw (embedding vector_cosine_ops);
 
+CREATE INDEX IF NOT EXISTS idx_video_chunks_fts
+    ON video_chunks USING gin (to_tsvector('english', content));
+
 CREATE TABLE IF NOT EXISTS chat_history (
     id TEXT PRIMARY KEY,
     video_id TEXT REFERENCES videos(id) ON DELETE CASCADE,

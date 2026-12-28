@@ -5,6 +5,7 @@ pydantic-settings
 python-dotenv
 groq
 fastembed
+fpdf2
 supabase
 psycopg[binary]
 pgvector
