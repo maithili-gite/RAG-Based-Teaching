@@ -139,3 +139,90 @@ def extract_audio_for_whisper(
 
     duration = get_media_duration(output_mp3_path) or get_media_duration(video_path)
     return output_mp3_path, duration
+
+
+def ensure_browser_playable_mp4(source_path: Path, output_path: Optional[Path] = None) -> Path:
+    """
+    Verify whether `source_path` is a true browser-playable fast-start MP4 (H.264 + AAC).
+    If it is an MPEG-TS stream disguised as .mp4, MKV, AVI, or un-faststarted MP4,
+    remux (fast `-c copy`) or transcode into a web-ready ISO MP4 (`+faststart`).
+    """
+    if not source_path.exists():
+        return source_path
+
+    # Quick magic-byte check: genuine MP4/MOV has `ftyp` at offset 4..8
+    with open(source_path, "rb") as f:
+        header = f.read(16)
+    has_ftyp = len(header) >= 8 and header[4:8] == b"ftyp"
+
+    ffmpeg_bin = get_ffmpeg_bin()
+    if not ffmpeg_bin:
+        return source_path
+
+    probe = subprocess.run(
+        [ffmpeg_bin, "-i", str(source_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    stderr = probe.stderr or ""
+    is_mpegts = "Input #0, mpegts" in stderr
+    is_mp4_fmt = "Input #0, mov,mp4," in stderr
+    has_h264 = "Video: h264" in stderr
+    has_aac_or_no_audio = ("Audio: aac" in stderr) or ("Audio:" not in stderr)
+
+    if has_ftyp and is_mp4_fmt and has_h264 and has_aac_or_no_audio:
+        return source_path
+
+    target_path = output_path or source_path.with_name(f"{source_path.stem}_web.mp4")
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Fast remux (zero re-encoding, ~0.5s) when streams are already H.264 / AAC
+    if has_h264 and has_aac_or_no_audio:
+        remux_cmd = [
+            ffmpeg_bin,
+            "-y",
+            "-i",
+            str(source_path),
+            "-c:v",
+            "copy",
+        ]
+        if "Audio: aac" in stderr:
+            remux_cmd.extend(["-c:a", "copy"])
+            if is_mpegts:
+                remux_cmd.extend(["-bsf:a", "aac_adtstoasc"])
+        remux_cmd.extend(["-movflags", "+faststart", str(target_path)])
+
+        res = subprocess.run(remux_cmd, capture_output=True, text=True, timeout=90, check=False)
+        if res.returncode == 0 and target_path.exists() and target_path.stat().st_size > 0:
+            return target_path
+
+    # Fallback transcode for AVI / HEVC / VP9 / MP3-in-MKV so Chrome/Edge/Safari can stream inline
+    transcode_cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-i",
+        str(source_path),
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "24",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-movflags",
+        "+faststart",
+        str(target_path),
+    ]
+    res = subprocess.run(transcode_cmd, capture_output=True, text=True, timeout=300, check=False)
+    if res.returncode == 0 and target_path.exists() and target_path.stat().st_size > 0:
+        return target_path
+
+    target_path.unlink(missing_ok=True)
+    return source_path
+    return output_mp3_path, duration

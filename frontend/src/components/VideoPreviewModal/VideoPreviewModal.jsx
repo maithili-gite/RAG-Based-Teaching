@@ -7,6 +7,7 @@ import './VideoPreviewModal.css'
 export default function VideoPreviewModal({ video, onClose }) {
   const [playbackError, setPlaybackError] = useState('')
   const [isBuffering, setIsBuffering] = useState(true)
+  const [retryTick, setRetryTick] = useState(0)
 
   useEffect(() => {
     setPlaybackError('')
@@ -61,14 +62,17 @@ export default function VideoPreviewModal({ video, onClose }) {
           {playbackError ? (
             <div className="video-modal-error">
               <p>{playbackError}</p>
-              <a
-                href={streamSrc}
-                target="_blank"
-                rel="noreferrer"
+              <button
+                type="button"
                 className="btn btn-outline"
+                onClick={() => {
+                  setPlaybackError('')
+                  setIsBuffering(true)
+                  setRetryTick((t) => t + 1)
+                }}
               >
-                Open Direct Video Link
-              </a>
+                Retry Live Stream
+              </button>
             </div>
           ) : (
             <>
@@ -76,7 +80,7 @@ export default function VideoPreviewModal({ video, onClose }) {
                 <div className="video-modal-loading">Loading video stream...</div>
               )}
               <video
-                key={video.id}
+                key={`${video.id}-${retryTick}`}
                 src={streamSrc}
                 controls
                 autoPlay
@@ -88,7 +92,7 @@ export default function VideoPreviewModal({ video, onClose }) {
                 onError={() => {
                   setIsBuffering(false)
                   setPlaybackError(
-                    'Browser could not stream this video directly (unsupported codec like MKV/AVI, or expired stream URL).',
+                    'Unable to load inline live stream right now. Ensure the backend server is running and click Retry Live Stream.',
                   )
                 }}
               />

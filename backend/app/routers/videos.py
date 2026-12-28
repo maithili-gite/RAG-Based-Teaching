@@ -1,9 +1,12 @@
 import json
+import re
 import tempfile
+import threading
 import uuid
 from pathlib import Path
 from typing import Optional
 
+import requests
 from fastapi import (
     APIRouter,
     BackgroundTasks,
@@ -12,10 +15,11 @@ from fastapi import (
     Form,
     HTTPException,
     Query,
+    Request,
     UploadFile,
     status,
 )
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.database import ACTIVE_PROCESSING_STATUSES, get_db_connection
@@ -54,10 +58,43 @@ from app.services.storage import (
 from app.services.transcriber import transcribe_audio_with_whisper
 from app.services.video_processor import (
     AudioExtractionError,
+    ensure_browser_playable_mp4,
     extract_audio_for_whisper,
 )
 
 router = APIRouter(prefix="/api/videos", tags=["Videos"])
+_STREAM_CACHE_LOCKS: dict[str, threading.Lock] = {}
+_STREAM_LOCKS_GUARD = threading.Lock()
+
+
+def _get_stream_lock(video_id: str) -> threading.Lock:
+    with _STREAM_LOCKS_GUARD:
+        lock = _STREAM_CACHE_LOCKS.get(video_id)
+        if lock is None:
+            lock = threading.Lock()
+            _STREAM_CACHE_LOCKS[video_id] = lock
+        return lock
+
+
+def _parse_range_header(range_header: Optional[str], file_size: int) -> tuple[int, int]:
+    """Parse HTTP `Range: bytes=start-end` header cleanly into inclusive (start, end)."""
+    if not range_header or not range_header.lower().startswith("bytes="):
+        return 0, max(0, file_size - 1)
+    spec = range_header[6:].split(",")[0].strip()
+    if "-" not in spec:
+        return 0, max(0, file_size - 1)
+    start_str, end_str = spec.split("-", 1)
+    if start_str == "":
+        suffix_len = int(end_str) if end_str.isdigit() else file_size
+        start = max(0, file_size - suffix_len)
+        end = max(0, file_size - 1)
+    else:
+        start = max(0, int(start_str)) if start_str.isdigit() else 0
+        end = int(end_str) if end_str.isdigit() else max(0, file_size - 1)
+        end = min(end, max(0, file_size - 1))
+    if start > end:
+        start = 0
+    return start, end
 
 ALLOWED_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv"}
 MAX_FILE_SIZE_BYTES = 500 * 1024 * 1024  # 500 MB
@@ -260,11 +297,20 @@ async def upload_video(
     finally:
         await file.close()
 
+    # Convert MPEG-TS / MKV / AVI uploads into web-playable faststart MP4 before storing
+    playable_local = ensure_browser_playable_mp4(temp_video_path)
+    if playable_local != temp_video_path:
+        temp_video_path.unlink(missing_ok=True)
+        temp_video_path = playable_local
+        upload_filename = f"{Path(original_filename).stem}.mp4"
+    else:
+        upload_filename = original_filename
+
     try:
         storage_path, video_url = upload_video_to_supabase(
             local_file_path=temp_video_path,
             video_id=video_id,
-            original_filename=original_filename,
+            original_filename=upload_filename,
             user_id=user_id,
         )
     except StorageError as exc:
@@ -1259,11 +1305,16 @@ def get_video(
 @router.get("/{video_id}/stream")
 def stream_video(
     video_id: str,
+    request: Request,
     current_user: dict = Depends(get_current_user),
 ):
+    """
+    Live direct HTTP streaming endpoint (NO redirects) with full RFC-7233 Byte-Range
+    (206 Partial Content) support and automatic remuxing for non-MP4 / MPEG-TS uploads.
+    """
     with get_db_connection() as conn:
         row = conn.execute(
-            "SELECT storage_path, video_url FROM videos WHERE id = %s AND user_id = %s",
+            "SELECT storage_path, video_url, filename FROM videos WHERE id = %s AND user_id = %s",
             (video_id, current_user["id"]),
         ).fetchone()
 
@@ -1273,19 +1324,145 @@ def stream_video(
             detail="Video not found.",
         )
 
-    playable_url = get_playable_video_url(
-        storage_path=row.get("storage_path") or "",
-        stored_url=row.get("video_url") or "",
-    )
+    storage_path = row.get("storage_path") or ""
+    stored_url = row.get("video_url") or ""
+    playable_url = get_playable_video_url(storage_path=storage_path, stored_url=stored_url)
     if not playable_url:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Video URL is missing from storage.",
         )
 
-    return RedirectResponse(
-        url=playable_url,
-        status_code=status.HTTP_307_TEMPORARY_REDIRECT,
+    cache_dir = Path(tempfile.gettempdir()) / "rag_teaching_assistant" / "stream_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cached_mp4 = cache_dir / f"{video_id}.mp4"
+    range_header = request.headers.get("range")
+
+    def _serve_local_file_range(file_path: Path):
+        file_size = file_path.stat().st_size
+        start, end = _parse_range_header(range_header, file_size)
+        chunk_len = end - start + 1
+
+        def iter_file():
+            with open(file_path, "rb") as f:
+                f.seek(start)
+                remaining = chunk_len
+                while remaining > 0:
+                    data = f.read(min(256 * 1024, remaining))
+                    if not data:
+                        break
+                    remaining -= len(data)
+                    yield data
+
+        headers = {
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(chunk_len),
+            "Content-Type": "video/mp4",
+            "Cache-Control": "private, max-age=300",
+        }
+        if range_header:
+            headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+            return StreamingResponse(
+                iter_file(),
+                status_code=status.HTTP_206_PARTIAL_CONTENT,
+                media_type="video/mp4",
+                headers=headers,
+            )
+        return StreamingResponse(
+            iter_file(),
+            status_code=status.HTTP_200_OK,
+            media_type="video/mp4",
+            headers=headers,
+        )
+
+    if cached_mp4.exists() and cached_mp4.stat().st_size > 0:
+        return _serve_local_file_range(cached_mp4)
+
+    # Peek at first 16 bytes to verify if remote file is already a valid ISO MP4 (`ftyp`)
+    try:
+        peek = requests.get(
+            playable_url,
+            headers={"Range": "bytes=0-15"},
+            timeout=15,
+        )
+        head_bytes = peek.content or b""
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Unable to reach video storage stream: {exc}",
+        ) from exc
+
+    is_native_mp4 = (
+        len(head_bytes) >= 8
+        and head_bytes[4:8] == b"ftyp"
+        and (row.get("filename") or "").lower().endswith(".mp4")
+    )
+
+    if not is_native_mp4:
+        # Remux MPEG-TS / MKV / AVI to cached faststart .mp4 once so browser seeks cleanly
+        lock = _get_stream_lock(video_id)
+        with lock:
+            if not (cached_mp4.exists() and cached_mp4.stat().st_size > 0):
+                raw_tmp = cache_dir / f"{video_id}_raw"
+                try:
+                    download_video_to_temp(
+                        storage_path=storage_path,
+                        video_url=stored_url,
+                        destination_path=raw_tmp,
+                    )
+                    converted = ensure_browser_playable_mp4(raw_tmp, output_path=cached_mp4)
+                    if converted != cached_mp4 and converted.exists():
+                        converted.replace(cached_mp4)
+                finally:
+                    raw_tmp.unlink(missing_ok=True)
+        if cached_mp4.exists() and cached_mp4.stat().st_size > 0:
+            return _serve_local_file_range(cached_mp4)
+
+    # Native faststart MP4: proxy live byte-range stream directly from FastAPI (zero redirect)
+    upstream_headers = {"Range": range_header} if range_header else {}
+    try:
+        upstream = requests.get(
+            playable_url,
+            headers=upstream_headers,
+            stream=True,
+            timeout=30,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Video streaming proxy failed: {exc}",
+        ) from exc
+
+    if upstream.status_code not in (200, 206):
+        upstream.close()
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Upstream video returned HTTP {upstream.status_code}.",
+        )
+
+    def iter_upstream():
+        try:
+            for chunk in upstream.iter_content(chunk_size=256 * 1024):
+                if chunk:
+                    yield chunk
+        finally:
+            upstream.close()
+
+    resp_headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Type": upstream.headers.get("Content-Type") or "video/mp4",
+        "Cache-Control": "private, max-age=300",
+    }
+    if upstream.headers.get("Content-Length"):
+        resp_headers["Content-Length"] = upstream.headers["Content-Length"]
+    if upstream.headers.get("Content-Range"):
+        resp_headers["Content-Range"] = upstream.headers["Content-Range"]
+
+    return StreamingResponse(
+        iter_upstream(),
+        status_code=upstream.status_code,
+        media_type=resp_headers["Content-Type"],
+        headers=resp_headers,
     )
 
 
