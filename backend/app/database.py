@@ -176,6 +176,12 @@ def init_db() -> None:
         )
         conn.execute(
             """
+            ALTER TABLE chat_history
+            ADD COLUMN IF NOT EXISTS metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb;
+            """
+        )
+        conn.execute(
+            """
             CREATE INDEX IF NOT EXISTS idx_chat_history_video_mode
             ON chat_history (video_id, mode, created_at);
             """
@@ -184,6 +190,27 @@ def init_db() -> None:
             """
             CREATE INDEX IF NOT EXISTS idx_chat_history_user_video
             ON chat_history (user_id, video_id, mode, created_at);
+            """
+        )
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS chat_references (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                video_id TEXT REFERENCES videos(id) ON DELETE CASCADE,
+                filename TEXT NOT NULL,
+                file_type TEXT NOT NULL,
+                extracted_text TEXT NOT NULL DEFAULT '',
+                image_base64 TEXT,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_chat_references_user_video
+            ON chat_references (user_id, video_id, created_at DESC);
             """
         )
 

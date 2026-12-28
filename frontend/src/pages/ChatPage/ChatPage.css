@@ -433,3 +433,191 @@
     max-height: 360px;
   }
 }
+
+.chat-references-tray {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.55rem 1.25rem;
+  border-top: 1px solid var(--color-border);
+  background-color: #f8fafc;
+  flex-wrap: wrap;
+}
+
+.refs-tray-label {
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-secondary);
+}
+
+.refs-chips-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.ref-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.25rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background-color: var(--color-white);
+  color: var(--color-text-secondary);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.ref-chip.active {
+  background-color: var(--color-navy-dark);
+  color: #ffffff;
+  border-color: var(--color-cyan);
+}
+
+.ref-chip-name {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ref-chip-type {
+  font-size: 0.66rem;
+  opacity: 0.8;
+}
+
+.ref-chip-remove {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 0.95rem;
+  line-height: 1;
+  padding: 0 0.15rem;
+  cursor: pointer;
+  opacity: 0.75;
+}
+
+.ref-chip-remove:hover {
+  opacity: 1;
+  color: #ef4444;
+}
+
+.topic-pdf-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.6rem 1.25rem;
+  border-top: 1px solid var(--color-border);
+  background-color: #ecfeff;
+  flex-wrap: wrap;
+}
+
+.topic-pdf-input {
+  flex: 1;
+  min-width: 200px;
+  padding: 0.48rem 0.75rem;
+  border: 1px solid rgba(0, 168, 204, 0.45);
+  border-radius: var(--radius-sm);
+  font-size: 0.88rem;
+  color: var(--color-navy-dark);
+  background-color: var(--color-white);
+}
+
+.chat-composer-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  flex-shrink: 0;
+}
+
+.chat-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  padding: 0.36rem 0.65rem;
+  border-radius: 7px;
+  border: 1px solid var(--color-border);
+  background-color: var(--color-bg-light);
+  color: var(--color-navy-dark);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.chat-tool-btn:hover:not(:disabled) {
+  border-color: var(--color-cyan);
+  background-color: var(--color-cyan-soft);
+}
+
+.chat-tool-btn.active {
+  background-color: var(--color-navy-dark);
+  color: var(--color-cyan);
+  border-color: var(--color-navy-dark);
+}
+
+.bubble-attachments-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-bottom: 0.45rem;
+}
+
+.bubble-attachment-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.18rem 0.5rem;
+  border-radius: 999px;
+  background-color: rgba(0, 224, 255, 0.18);
+  color: var(--color-cyan);
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.bubble-pdf-card {
+  margin-top: 0.65rem;
+}
+
+.bubble-pdf-download-btn {
+  font-size: 0.84rem;
+  padding: 0.48rem 0.9rem;
+}
+
+.bubble-action-footer {
+  margin-top: 0.55rem;
+  padding-top: 0.45rem;
+  border-top: 1px solid rgba(13, 27, 42, 0.08);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.bubble-export-pdf-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border: 1px solid var(--color-border);
+  background-color: var(--color-bg-light);
+  color: var(--color-navy-secondary);
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 0.25rem 0.6rem;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.bubble-export-pdf-btn:hover:not(:disabled) {
+  background-color: var(--color-cyan-soft);
+  border-color: var(--color-cyan);
+  color: var(--color-navy-dark);
+}

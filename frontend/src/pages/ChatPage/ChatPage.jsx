@@ -3,16 +3,31 @@ import { useSearchParams } from 'react-router-dom'
 import {
   askQuestion,
   askQuestionStream,
+  deleteChatReference,
+  downloadTopicPdf,
   getChatHistory,
+  getChatReferences,
   getGeneralChatHistory,
   getVideoStreamUrl,
   getVideos,
+  uploadChatReferences,
 } from '../../services/api'
 import EmptyState from '../../components/EmptyState/EmptyState'
 import StudyNotesPanel from '../../components/StudyNotesPanel/StudyNotesPanel'
 import ChatMessageRenderer from '../../components/ChatMessageRenderer/ChatMessageRenderer'
-import { IconChat, IconSend, IconClock, IconVideo } from '../../components/Icons/Icons'
+import { IconChat, IconSend, IconClock, IconVideo, IconTranscript } from '../../components/Icons/Icons'
 import './ChatPage.css'
+
+function triggerBlobDownload(blob, filename) {
+  const url = window.URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  window.URL.revokeObjectURL(url)
+}
 
 function formatTimestamp(seconds) {
   if (seconds == null) return '00:00'
@@ -29,6 +44,7 @@ export default function ChatPage() {
   const urlVideoId = searchParams.get('videoId') || ''
   const videoRef = useRef(null)
   const messagesEndRef = useRef(null)
+  const refInputRef = useRef(null)
 
   const [mode, setMode] = useState(urlVideoId ? 'video' : 'auto')
   const [videos, setVideos] = useState([])
@@ -36,6 +52,12 @@ export default function ChatPage() {
   const [message, setMessage] = useState('')
   const [messages, setMessages] = useState([])
   const [sources, setSources] = useState([])
+  const [references, setReferences] = useState([])
+  const [selectedRefIds, setSelectedRefIds] = useState([])
+  const [isUploadingRef, setIsUploadingRef] = useState(false)
+  const [showTopicPdfBar, setShowTopicPdfBar] = useState(false)
+  const [topicPdfQuery, setTopicPdfQuery] = useState('')
+  const [downloadingPdfKey, setDownloadingPdfKey] = useState('')
   const [isLoadingHistory, setIsLoadingHistory] = useState(false)
   const [isAsking, setIsAsking] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
@@ -116,6 +138,25 @@ export default function ChatPage() {
   }, [mode, selectedVideoId])
 
   useEffect(() => {
+    let active = true
+    const loadRefs = async () => {
+      try {
+        const data = await getChatReferences(mode === 'general' ? null : selectedVideoId || null)
+        if (!active) return
+        const list = data.references || []
+        setReferences(list)
+        setSelectedRefIds((prev) => prev.filter((id) => list.some((r) => r.id === id)))
+      } catch {
+        // Non-blocking
+      }
+    }
+    loadRefs()
+    return () => {
+      active = false
+    }
+  }, [mode, selectedVideoId])
+
+  useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, isAsking])
 
@@ -162,17 +203,107 @@ export default function ChatPage() {
     }
   }
 
+  const handleAttachFiles = async (e) => {
+    const fileList = Array.from(e.target.files || [])
+    e.target.value = ''
+    if (fileList.length === 0) return
+
+    setIsUploadingRef(true)
+    setErrorMessage('')
+    try {
+      const data = await uploadChatReferences(
+        fileList,
+        mode === 'general' ? null : selectedVideoId || null,
+      )
+      const uploaded = data.references || []
+      setReferences((prev) => [...uploaded, ...prev])
+      setSelectedRefIds((prev) => [
+        ...new Set([...prev, ...uploaded.map((r) => r.id)]),
+      ])
+    } catch (err) {
+      setErrorMessage(
+        err.response?.data?.detail || 'Failed to upload attached reference file.',
+      )
+    } finally {
+      setIsUploadingRef(false)
+    }
+  }
+
+  const handleToggleRef = (refId) => {
+    setSelectedRefIds((prev) =>
+      prev.includes(refId) ? prev.filter((id) => id !== refId) : [...prev, refId],
+    )
+  }
+
+  const handleDeleteRef = async (refId, e) => {
+    e.stopPropagation()
+    try {
+      await deleteChatReference(refId)
+      setReferences((prev) => prev.filter((r) => r.id !== refId))
+      setSelectedRefIds((prev) => prev.filter((id) => id !== refId))
+    } catch {
+      setErrorMessage('Could not remove attached reference.')
+    }
+  }
+
+  const handleExportTopicPdf = async ({
+    topic,
+    videoId,
+    referenceIds,
+    sourceText = '',
+    key = 'manual',
+  }) => {
+    const cleanTopic = (topic || '').trim()
+    if (!cleanTopic) return
+    setDownloadingPdfKey(key)
+    setErrorMessage('')
+    try {
+      const blob = await downloadTopicPdf({
+        topic: cleanTopic,
+        video_id: videoId ?? (mode === 'general' ? null : selectedVideoId || null),
+        reference_ids: referenceIds ?? selectedRefIds,
+        source_text: sourceText,
+        include_keyframes: true,
+      })
+      const safeName =
+        cleanTopic
+          .replace(/[^a-zA-Z0-9_-]+/g, '_')
+          .replace(/^_+|_+$/g, '')
+          .slice(0, 50) || 'topic'
+      triggerBlobDownload(blob, `${safeName}_notes.pdf`)
+      setShowTopicPdfBar(false)
+      setTopicPdfQuery('')
+    } catch (err) {
+      setErrorMessage(
+        err.response?.data?.detail || 'Failed to extract Topic PDF.',
+      )
+    } finally {
+      setDownloadingPdfKey('')
+    }
+  }
+
   const sendMessage = async () => {
     const trimmed = message.trim()
     if (!trimmed || !canAsk || isAsking) return
 
     setErrorMessage('')
+    const activeAttachments = references.filter((r) => selectedRefIds.includes(r.id))
     const userMsg = {
       id: `u_${Date.now()}`,
       role: 'user',
       mode,
       content: trimmed,
       sources: [],
+      metadata:
+        activeAttachments.length > 0
+          ? {
+              attachments: activeAttachments.map((r) => ({
+                id: r.id,
+                filename: r.filename,
+                file_type: r.file_type,
+              })),
+            }
+          : {},
     }
     const assistantId = `a_${Date.now()}`
     const initialAssistantMsg = {
@@ -181,6 +312,7 @@ export default function ChatPage() {
       mode: mode === 'general' ? 'general' : 'video',
       content: '',
       sources: [],
+      metadata: {},
       isStreaming: true,
     }
 
@@ -190,11 +322,16 @@ export default function ChatPage() {
 
     const payload =
       mode === 'general'
-        ? { mode: 'general', question: trimmed }
+        ? {
+            mode: 'general',
+            question: trimmed,
+            reference_ids: selectedRefIds,
+          }
         : {
             mode,
             video_id: selectedVideoId || null,
             question: trimmed,
+            reference_ids: selectedRefIds,
           }
 
     const updateAssistant = (updater) => {
@@ -239,6 +376,7 @@ export default function ChatPage() {
             mode: nextMode,
             content: replaceData.answer || '',
             sources: nextSources,
+            metadata: replaceData.metadata || m.metadata || {},
           }))
           setSources(nextSources)
         },
@@ -250,6 +388,7 @@ export default function ChatPage() {
             mode: nextMode,
             content: doneData.answer ?? m.content,
             sources: nextSources,
+            metadata: doneData.metadata || m.metadata || {},
             isStreaming: false,
           }))
           setSources(nextSources)
@@ -266,6 +405,7 @@ export default function ChatPage() {
             mode: nextMode,
             content: data.answer,
             sources: nextSources,
+            metadata: data.metadata || {},
             isStreaming: false,
           }))
           setSources(nextSources)
@@ -415,6 +555,16 @@ export default function ChatPage() {
                           : 'General AI Answer'}
                       </span>
                     )}
+                    {item.role === 'user' && item.metadata?.attachments?.length > 0 && (
+                      <div className="bubble-attachments-row">
+                        {item.metadata.attachments.map((att, idx) => (
+                          <span key={att.id || idx} className="bubble-attachment-pill">
+                            <IconTranscript size={12} />
+                            <span>{att.filename}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     {item.role === 'assistant' ? (
                       item.isStreaming && !item.content ? (
                         <p>Generating response...</p>
@@ -430,6 +580,67 @@ export default function ChatPage() {
                     ) : (
                       <p>{item.content}</p>
                     )}
+                    {item.role === 'assistant' &&
+                      !item.isStreaming &&
+                      item.metadata?.topic_pdf?.topic && (
+                        <div className="bubble-pdf-card">
+                          <button
+                            type="button"
+                            className="btn btn-primary bubble-pdf-download-btn"
+                            disabled={downloadingPdfKey === item.id}
+                            onClick={() =>
+                              handleExportTopicPdf({
+                                topic: item.metadata.topic_pdf.topic,
+                                videoId: item.metadata.topic_pdf.video_id,
+                                referenceIds: item.metadata.topic_pdf.reference_ids,
+                                sourceText:
+                                  item.metadata.topic_pdf.source_text || item.content,
+                                key: item.id,
+                              })
+                            }
+                          >
+                            <IconTranscript size={14} />
+                            <span>
+                              {downloadingPdfKey === item.id
+                                ? 'Preparing Topic PDF...'
+                                : `Download PDF: ${item.metadata.topic_pdf.topic}`}
+                            </span>
+                          </button>
+                        </div>
+                      )}
+                    {item.role === 'assistant' &&
+                      !item.isStreaming &&
+                      item.content &&
+                      !item.metadata?.topic_pdf?.topic && (
+                        <div className="bubble-action-footer">
+                          <button
+                            type="button"
+                            className="bubble-export-pdf-btn"
+                            disabled={downloadingPdfKey === `msg_${item.id}`}
+                            onClick={() => {
+                              const firstLine = (item.content || '')
+                                .split('\n')
+                                .find((l) => l.trim())
+                                ?.replace(/^[#*\-\s]+/, '')
+                                .slice(0, 65)
+                              handleExportTopicPdf({
+                                topic: firstLine || selectedVideo?.title || 'Study Topic Notes',
+                                videoId: item.video_id ?? selectedVideoId,
+                                referenceIds: selectedRefIds,
+                                sourceText: item.content,
+                                key: `msg_${item.id}`,
+                              })
+                            }}
+                          >
+                            <IconTranscript size={12} />
+                            <span>
+                              {downloadingPdfKey === `msg_${item.id}`
+                                ? 'Exporting PDF...'
+                                : 'Extract Topic to PDF'}
+                            </span>
+                          </button>
+                        </div>
+                      )}
                     {item.role === 'assistant' &&
                       item.mode === 'video' &&
                       item.sources?.length > 0 && (
@@ -464,13 +675,121 @@ export default function ChatPage() {
             </div>
           )}
 
+          {references.length > 0 && (
+            <div className="chat-references-tray" aria-label="Attached references">
+              <span className="refs-tray-label">References:</span>
+              <div className="refs-chips-list">
+                {references.map((ref) => {
+                  const active = selectedRefIds.includes(ref.id)
+                  return (
+                    <div
+                      key={ref.id}
+                      role="button"
+                      tabIndex={0}
+                      className={`ref-chip ${active ? 'active' : ''}`}
+                      onClick={() => handleToggleRef(ref.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') handleToggleRef(ref.id)
+                      }}
+                      title={
+                        active
+                          ? 'Active in chat context (click to exclude)'
+                          : 'Click to include in chat context'
+                      }
+                    >
+                      <IconTranscript size={12} />
+                      <span className="ref-chip-name">{ref.filename}</span>
+                      <span className="ref-chip-type">{ref.file_type.toUpperCase()}</span>
+                      <button
+                        type="button"
+                        className="ref-chip-remove"
+                        onClick={(e) => handleDeleteRef(ref.id, e)}
+                        title="Delete reference"
+                        aria-label={`Remove ${ref.filename}`}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
+          {showTopicPdfBar && (
+            <div className="topic-pdf-bar">
+              <input
+                type="text"
+                className="topic-pdf-input"
+                placeholder="Enter exact topic to extract in PDF (e.g. HTML tags, SQL Joins, Normalization)..."
+                value={topicPdfQuery}
+                onChange={(e) => setTopicPdfQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    handleExportTopicPdf({ topic: topicPdfQuery, key: 'bar' })
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!topicPdfQuery.trim() || downloadingPdfKey === 'bar'}
+                onClick={() =>
+                  handleExportTopicPdf({ topic: topicPdfQuery, key: 'bar' })
+                }
+              >
+                <IconTranscript size={14} />
+                <span>
+                  {downloadingPdfKey === 'bar' ? 'Generating...' : 'Download Topic PDF'}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setShowTopicPdfBar(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+
           <form className="chat-input-bar" onSubmit={handleSubmit}>
+            <input
+              ref={refInputRef}
+              type="file"
+              multiple
+              accept=".pdf,.docx,.pptx,.txt,.md,.csv,.json,.py,.js,.jsx,.ts,.tsx,.html,.css,.sql,.java,.png,.jpg,.jpeg,.webp"
+              onChange={handleAttachFiles}
+              hidden
+            />
+            <div className="chat-composer-tools">
+              <button
+                type="button"
+                className="chat-tool-btn"
+                onClick={() => refInputRef.current?.click()}
+                disabled={isUploadingRef || isAsking}
+                title="Attach PDF, DOCX, PPTX, TXT, code, or slide image references"
+              >
+                <span>{isUploadingRef ? 'Uploading...' : '+ Attach Ref'}</span>
+              </button>
+              <button
+                type="button"
+                className={`chat-tool-btn ${showTopicPdfBar ? 'active' : ''}`}
+                onClick={() => setShowTopicPdfBar((v) => !v)}
+                disabled={isAsking}
+                title="Extract a formatted PDF for a specific topic"
+              >
+                <IconTranscript size={14} />
+                <span>Topic PDF</span>
+              </button>
+            </div>
             <textarea
               rows={2}
               placeholder={
                 mode === 'video' && !isVideoReady
-                  ? 'Select a Completed video, or switch to Smart Assistant / General AI...'
-                  : 'Ask anything (Hi, Java/Python/DBMS/AI, multi-part questions, or lecture questions)...'
+                  ? 'Select a Completed video, attach a reference, or switch to Smart Assistant...'
+                  : 'Ask questions, attach PDFs/slides, or type "extract pdf for <topic>"...'
               }
               value={message}
               onChange={(e) => setMessage(e.target.value)}

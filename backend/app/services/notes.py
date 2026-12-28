@@ -15,6 +15,7 @@ from groq import Groq
 from PIL import Image, ImageDraw, ImageFont
 
 from app.config import settings
+from app.services.references import select_relevant_reference_excerpts
 from app.services.storage import get_playable_video_url
 from app.services.video_processor import get_ffmpeg_bin
 
@@ -44,6 +45,7 @@ def _pdf_safe(text: str) -> str:
     }
     for src, dst in replacements.items():
         text = text.replace(src, dst)
+    text = text.replace("**", "").replace("__", "")
     # Strip non-Latin characters cleanly instead of turning them into '????'
     ascii_chars = [ch if ord(ch) <= 255 else " " for ch in text]
     cleaned = re.sub(r"\s{2,}", " ", "".join(ascii_chars)).strip()
@@ -923,3 +925,165 @@ def build_study_notes_pdf(
                 pdf.ln(1)
 
     return bytes(pdf.output())
+
+
+def _filter_transcript_for_topic(transcript_data: dict, topic: str, max_chars: int = 3400) -> str:
+    """Return timestamped transcript segments most relevant to a requested topic."""
+    segments = transcript_data.get("segments") or []
+    if not segments:
+        return ""
+    terms = {
+        w
+        for w in re.findall(r"[a-zA-Z0-9_]{2,}", (topic or "").lower())
+        if w not in {"what", "from", "with", "this", "that", "about", "lecture", "video", "notes", "pdf"}
+    }
+    scored: list[tuple[int, int, str]] = []
+    for idx, seg in enumerate(segments):
+        txt = str(seg.get("text") or "").strip()
+        if not txt:
+            continue
+        low = txt.lower()
+        hits = sum(1 for t in terms if t in low) if terms else 0
+        scored.append((hits, idx, f"[{_format_ts(seg.get('start'))}] {txt}"))
+
+    matched = [item for item in scored if item[0] > 0]
+    if matched:
+        # Keep surrounding context (+/-1 segment) around top topic hits in chronological order
+        keep_indices: set[int] = set()
+        for _, idx, _ in sorted(matched, key=lambda x: x[0], reverse=True)[:10]:
+            keep_indices.update({idx - 1, idx, idx + 1})
+        lines = [line for _, idx, line in scored if idx in keep_indices]
+        return "\n".join(lines)[:max_chars]
+
+    return _condense_transcript(transcript_data, max_chars=max_chars)
+
+
+def generate_topic_notes_and_pdf(
+    topic: str,
+    video_row: Optional[dict] = None,
+    references: Optional[list[dict]] = None,
+    source_text: str = "",
+    include_keyframes: bool = True,
+) -> tuple[dict, list[dict], bytes]:
+    """
+    Extract structured study notes, real concept diagram PNG, topic-matched cropped video
+    keyframes, attached reference images, and formatted PDF bytes for a specific topic.
+    """
+    api_key = (settings.groq_api_key or "").strip()
+    if not api_key:
+        raise NotesGenerationError("GROQ_API_KEY is not configured.")
+
+    clean_topic = (topic or "").strip() or "Study Topic"
+    refs = references or []
+    context_sections: list[str] = []
+
+    transcript_data = None
+    if video_row and video_row.get("transcript_json"):
+        raw_tj = video_row["transcript_json"]
+        transcript_data = json.loads(raw_tj) if isinstance(raw_tj, str) else raw_tj
+        if transcript_data:
+            video_excerpts = _filter_transcript_for_topic(transcript_data, clean_topic)
+            if video_excerpts:
+                context_sections.append(
+                    f"Lecture Video ({video_row.get('title') or 'Lecture'}) Transcript Excerpts:\n{video_excerpts}"
+                )
+
+    ref_excerpts = select_relevant_reference_excerpts(
+        clean_topic, refs, max_chars=2600
+    )
+    if ref_excerpts:
+        context_sections.append(f"Attached Reference Documents:\n{ref_excerpts}")
+
+    if source_text and source_text.strip():
+        context_sections.append(
+            f"Conversation Explanation Context:\n{source_text.strip()[:2200]}"
+        )
+
+    combined_context = "\n\n".join(context_sections).strip()
+    has_grounding = bool(combined_context)
+
+    system_prompt = (
+        "You are an expert AI Teaching Assistant creating a focused, exam-ready Topic Study PDF "
+        "in clean ENGLISH ONLY.\n"
+        "Return ONLY valid JSON with these exact keys (no markdown stars, concise text so JSON stays complete):\n"
+        '- "summary": 2-3 crisp English sentences explaining this specific topic clearly\n'
+        '- "important_factors": array of 5 objects {"timestamp": "MM:SS or Topic Point", "topic": "2-4 word subtopic", "fact": "1 clear English sentence"}\n'
+        '- "visual_moments": array of 0-3 objects {"timestamp": "MM:SS", "focus": "diagram|slide|code", "caption": "1 sentence on what is shown"} '
+        "(include ONLY if timestamped lecture excerpts exist; otherwise empty array [])\n"
+        '- "takeaways": array of 3-4 short study takeaways for this topic\n'
+        '- "diagram_title": short title for the topic concept diagram\n'
+        '- "diagram_steps": array of 4 objects {"title": "Short step", "detail": "6-10 word explanation"} illustrating this topic flow'
+    )
+    user_prompt = (
+        f"Requested Topic: {clean_topic}\n\n"
+        + (
+            f"Source Material (prioritize these facts and timestamps):\n{combined_context}\n\n"
+            if has_grounding
+            else "No external file/video matched; generate an accurate, concise academic guide for the requested topic.\n\n"
+        )
+        + "Return complete, valid JSON:"
+    )
+
+    client = Groq(api_key=api_key)
+    try:
+        completion = client.chat.completions.create(
+            model=settings.groq_chat_model,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            response_format={"type": "json_object"},
+            temperature=0.15,
+            max_tokens=850,
+            stream=False,
+        )
+    except Exception as exc:
+        raise NotesGenerationError(f"Groq topic PDF generation failed: {exc}") from exc
+
+    choices = getattr(completion, "choices", None) or []
+    if not choices or not (choices[0].message.content or "").strip():
+        raise NotesGenerationError("Groq returned empty topic notes.")
+
+    notes = _parse_notes_json(choices[0].message.content, clean_topic)
+    notes["diagram_image_base64"] = render_concept_diagram_png(
+        video_title=clean_topic,
+        diagram_title=notes.get("diagram_title") or f"{clean_topic} — Concept Flow",
+        diagram_steps=notes.get("diagram_steps") or [],
+    )
+
+    keyframes: list[dict] = []
+    if include_keyframes and video_row and transcript_data:
+        target_moments = build_audio_target_moments(
+            notes=notes,
+            transcript_data=transcript_data,
+            count=3,
+        )
+        if target_moments:
+            keyframes = extract_lecture_keyframes(
+                storage_path=video_row.get("storage_path") or "",
+                video_url=video_row.get("video_url") or "",
+                duration=video_row.get("duration"),
+                transcript_data=transcript_data,
+                target_moments=target_moments,
+                count=3,
+            )
+
+    # Also embed any user-attached reference images inside the Topic PDF
+    for ref in refs:
+        if ref.get("image_base64"):
+            keyframes.append(
+                {
+                    "timestamp": 0,
+                    "label": "Reference Image",
+                    "focus": "diagram",
+                    "caption": f"Attached reference visual: {ref.get('filename') or 'image'}",
+                    "image_base64": ref["image_base64"],
+                }
+            )
+
+    pdf_bytes = build_study_notes_pdf(
+        video_title=clean_topic,
+        notes=notes,
+        keyframes=keyframes,
+    )
+    return notes, keyframes, pdf_bytes

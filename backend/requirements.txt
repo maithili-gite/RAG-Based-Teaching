@@ -6,6 +6,7 @@ python-dotenv
 groq
 fastembed
 fpdf2
+pypdf
 imageio-ffmpeg
 supabase
 psycopg[binary]

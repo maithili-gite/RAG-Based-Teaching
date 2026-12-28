@@ -25,6 +25,42 @@ _FOLLOWUP_HINT_RE = re.compile(
     r"\b(it|this|that|those|these|they|them|more|detail|example|elaborate|clarify|above|previous|why|how)\b",
     re.IGNORECASE,
 )
+_TOPIC_PDF_PATTERNS = (
+    re.compile(
+        r"(?:extract|generate|create|export|download|make|build|prepare|give\s+me)\s+(?:a\s+|an\s+|the\s+)?(?:notes?\s+|study\s+|topic\s+)?pdf\s+(?:for|on|about|of)\s+(.+)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:export|extract|convert|save|turn)\s+(?:this|above|answer|topic|it)\s+(?:to|into|in|as)\s+(?:a\s+)?pdf(?:\s*(?:for|on|about|:|-)\s*(.+))?$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^topic\s*pdf\s*[:\-]\s*(.+)$",
+        re.IGNORECASE,
+    ),
+)
+
+
+def detect_topic_pdf_request(question: str) -> Optional[str]:
+    """
+    Detect explicit commands asking to extract/export a topic into a downloadable PDF
+    directly inside chat (while ignoring questions merely asking *about* an attached PDF).
+    """
+    clean = (question or "").strip()
+    if not clean:
+        return None
+    for pat in _TOPIC_PDF_PATTERNS:
+        m = pat.search(clean)
+        if m:
+            topic = (m.group(1) or "").strip(" .?!\"'") if m.lastindex else ""
+            topic = re.sub(
+                r"\s+(?:from|in)\s+(?:the\s+|this\s+)?(?:video|lecture|reference|pdf|chat).*$",
+                "",
+                topic,
+                flags=re.IGNORECASE,
+            ).strip(" .?!\"'")
+            return topic or "Current Lecture & Discussion Topic"
+    return None
 
 
 class GroqConnectionError(Exception):
@@ -170,8 +206,9 @@ def _build_video_messages(
     history: Optional[list[dict]] = None,
     user_name: Optional[str] = None,
     video_description: Optional[str] = None,
+    references_context: Optional[str] = None,
 ) -> list[dict]:
-    """Build grounded RAG system/history/user chat messages with full user context."""
+    """Build grounded RAG system/history/user chat messages with full user & reference context."""
     context_blocks = []
     for idx, m in enumerate(relevant_matches, start=1):
         start_str = _format_ts(m.get("start_time"))
@@ -180,6 +217,11 @@ def _build_video_messages(
             f"[Excerpt {idx} | {start_str} - {end_str}]\n{m['text']}"
         )
     context_text = "\n\n".join(context_blocks)
+    ref_section = (
+        f"\n\nAttached Reference Material:\n{references_context}"
+        if references_context and references_context.strip()
+        else ""
+    )
 
     student_line = f"You are assisting student {user_name}. " if user_name else ""
     desc_line = (
@@ -190,13 +232,14 @@ def _build_video_messages(
 
     system_prompt = (
         f"You are LectureAI, a precise and helpful AI Teaching Assistant. {student_line}"
-        "Answer the student's question using ONLY the provided lecture transcript excerpts "
-        "and the ongoing conversation context below.\n"
+        "Answer the student's question using the provided lecture transcript excerpts, "
+        "any attached reference documents, and the ongoing conversation context below.\n"
         "Rules:\n"
-        "1. Rely strictly on the retrieved lecture content. Cite the exact excerpt timestamp "
-        "in brackets like [00:39] or [02:31] for every key claim.\n"
+        "1. Rely strictly on the retrieved lecture excerpts and/or attached reference documents. "
+        "Cite video timestamps in brackets like [00:39] when referencing video points, and cite "
+        "reference filenames when referencing attached documents.\n"
         "2. Use conversation history to resolve follow-up pronouns ('it', 'that', 'second point').\n"
-        "3. If a question asks for something completely absent from the excerpts, reply clearly: "
+        "3. If neither the excerpts nor attached references cover the question at all, reply clearly: "
         f'"{NOT_FOUND_MESSAGE}"\n'
         "4. If transcript segments contain non-English phrasing, summarize the concept cleanly in English.\n"
         "5. Format answers cleanly using clear headings, concise paragraphs, and numbered or bulleted lists without cluttering text with raw asterisks.\n"
@@ -207,7 +250,7 @@ def _build_video_messages(
     user_prompt = (
         f"Lecture Title: {video_title}\n"
         f"{desc_line}\n"
-        f"Retrieved Transcript Excerpts:\n{context_text}\n\n"
+        f"Retrieved Transcript Excerpts:\n{context_text}{ref_section}\n\n"
         f"Student Question: {question}\n\n"
         "Answer:"
     )
@@ -227,9 +270,16 @@ def _build_general_messages(
     question: str,
     history: Optional[list[dict]] = None,
     user_name: Optional[str] = None,
+    references_context: Optional[str] = None,
 ) -> list[dict]:
-    """Build system/history/user chat messages for general educational Q&A."""
+    """Build system/history/user chat messages for general Q&A and attached reference chat."""
     student_line = f"You are tutoring student {user_name}. " if user_name else ""
+    has_refs = bool(references_context and references_context.strip())
+    ref_rule = (
+        "4. When Attached Reference Documents are provided below, ground your answer primarily in them and cite filenames/pages clearly.\n"
+        if has_refs
+        else "4. Do not claim to reference an uploaded lecture video or invent video timestamps.\n"
+    )
     system_prompt = (
         f"You are LectureAI, an expert, friendly AI Teaching Assistant. {student_line}"
         "Help students across subjects such as Python, Java, DBMS, AI, Machine Learning, "
@@ -238,7 +288,13 @@ def _build_general_messages(
         "1. Use prior conversation turns to keep full context across follow-up questions.\n"
         "2. Explain concepts clearly with concrete examples, clean headings, and bulleted/numbered lists without cluttering text with raw asterisks.\n"
         "3. Only include a Mermaid diagram when the student explicitly asks for a diagram/flowchart/visual map; when included, wrap it in ```mermaid using flowchart TD, plain ASCII arrows (-->), and quoted labels like A[\"Concept\"] without HTML tags like <b> or <br/>.\n"
-        "4. Do not claim to reference an uploaded lecture video or invent video timestamps."
+        f"{ref_rule}"
+    )
+
+    user_content = (
+        f"Attached Reference Documents:\n{references_context}\n\nStudent Question: {question}"
+        if has_refs
+        else question
     )
 
     messages = [{"role": "system", "content": system_prompt}]
@@ -248,7 +304,7 @@ def _build_general_messages(
             content = (turn.get("content") or "").strip()
             if role in ("user", "assistant") and content:
                 messages.append({"role": role, "content": content})
-    messages.append({"role": "user", "content": question})
+    messages.append({"role": "user", "content": user_content})
     return messages
 
 
@@ -331,10 +387,11 @@ def generate_rag_answer(
     user_id: Optional[str] = None,
     user_name: Optional[str] = None,
     video_description: Optional[str] = None,
+    references_context: Optional[str] = None,
 ) -> dict:
     """
-    Execute the RAG pipeline for a single user-owned video using FastEmbed +
-    Supabase pgvector hybrid search and Groq LLM.
+    Execute the RAG pipeline for a single user-owned video + attached references
+    using FastEmbed + Supabase pgvector hybrid search and Groq LLM.
     """
     casual_reply = match_casual_conversation(question, user_name=user_name)
     if casual_reply is not None:
@@ -357,12 +414,14 @@ def generate_rag_answer(
         user_id=user_id,
     )
 
+    has_refs = bool(references_context and references_context.strip())
     if not relevant_matches:
-        if allow_general_fallback and not is_explicit_video_question(question):
+        if has_refs or (allow_general_fallback and not is_explicit_video_question(question)):
             return generate_general_educational_answer(
                 question=question,
                 history=history,
                 user_name=user_name,
+                references_context=references_context,
             )
         return {
             "mode": "video",
@@ -382,16 +441,18 @@ def generate_rag_answer(
         history=history,
         user_name=user_name,
         video_description=video_description,
+        references_context=references_context,
     )
     answer_text = _call_groq_chat(messages, temperature=0.1)
 
     top_match = relevant_matches[0]
     if NOT_FOUND_MESSAGE.lower() in answer_text.lower():
-        if allow_general_fallback and not is_explicit_video_question(question):
+        if has_refs or (allow_general_fallback and not is_explicit_video_question(question)):
             return generate_general_educational_answer(
                 question=question,
                 history=history,
                 user_name=user_name,
+                references_context=references_context,
             )
         return {
             "mode": "video",
@@ -420,9 +481,14 @@ def generate_general_educational_answer(
     question: str,
     history: Optional[list[dict]] = None,
     user_name: Optional[str] = None,
+    references_context: Optional[str] = None,
 ) -> dict:
-    """Answer greetings and general educational questions using Groq LLM."""
-    casual_reply = match_casual_conversation(question, user_name=user_name)
+    """Answer greetings, attached reference queries, and general educational questions."""
+    casual_reply = (
+        None
+        if (references_context and references_context.strip())
+        else match_casual_conversation(question, user_name=user_name)
+    )
     if casual_reply is not None:
         return {
             "mode": "general",
@@ -439,6 +505,7 @@ def generate_general_educational_answer(
         question=question,
         history=history,
         user_name=user_name,
+        references_context=references_context,
     )
     answer_text = _call_groq_chat(messages, temperature=0.3)
 
@@ -458,9 +525,14 @@ def stream_general_educational_answer(
     question: str,
     history: Optional[list[dict]] = None,
     user_name: Optional[str] = None,
+    references_context: Optional[str] = None,
 ) -> Iterator[dict]:
-    """Stream general educational answer events (meta, token..., done) from Groq."""
-    casual_reply = match_casual_conversation(question, user_name=user_name)
+    """Stream general / reference-grounded answer events (meta, token..., done) from Groq."""
+    casual_reply = (
+        None
+        if (references_context and references_context.strip())
+        else match_casual_conversation(question, user_name=user_name)
+    )
     if casual_reply is not None:
         yield {
             "event": "meta",
@@ -486,6 +558,7 @@ def stream_general_educational_answer(
         question=question,
         history=history,
         user_name=user_name,
+        references_context=references_context,
     )
 
     yield {
@@ -527,8 +600,9 @@ def stream_rag_answer(
     user_id: Optional[str] = None,
     user_name: Optional[str] = None,
     video_description: Optional[str] = None,
+    references_context: Optional[str] = None,
 ) -> Iterator[dict]:
-    """Stream RAG answer events while strictly preserving context and anti-hallucination."""
+    """Stream RAG answer events while strictly preserving context, references, and anti-hallucination."""
     casual_reply = match_casual_conversation(question, user_name=user_name)
     if casual_reply is not None:
         yield {
@@ -559,12 +633,14 @@ def stream_rag_answer(
         user_id=user_id,
     )
 
+    has_refs = bool(references_context and references_context.strip())
     if not relevant_matches:
-        if allow_general_fallback and not is_explicit_video_question(question):
+        if has_refs or (allow_general_fallback and not is_explicit_video_question(question)):
             yield from stream_general_educational_answer(
                 question=question,
                 history=history,
                 user_name=user_name,
+                references_context=references_context,
             )
             return
         yield {
@@ -597,6 +673,7 @@ def stream_rag_answer(
         history=history,
         user_name=user_name,
         video_description=video_description,
+        references_context=references_context,
     )
 
     yield {
@@ -617,12 +694,13 @@ def stream_rag_answer(
         raise RAGGenerationError("Groq answer model returned an empty response.")
 
     if NOT_FOUND_MESSAGE.lower() in answer_text.lower():
-        if allow_general_fallback and not is_explicit_video_question(question):
+        if has_refs or (allow_general_fallback and not is_explicit_video_question(question)):
             yield {"event": "reset", "mode": "general", "sources": []}
             yield from stream_general_educational_answer(
                 question=question,
                 history=history,
                 user_name=user_name,
+                references_context=references_context,
             )
             return
         yield {

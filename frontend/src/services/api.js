@@ -281,4 +281,41 @@ export const downloadVideoNotesPdf = async (videoId, payload = {}) => {
   return response.data
 }
 
+export const uploadChatReferences = async (files, videoId = null) => {
+  const formData = new FormData()
+  for (const file of files) {
+    formData.append('files', file)
+  }
+  if (videoId) {
+    formData.append('video_id', videoId)
+  }
+  const response = await apiClient.post('/api/chat/references/upload', formData, {
+    headers: {
+      'Content-Type': 'multipart/form-data',
+    },
+    timeout: 120000,
+  })
+  return response.data
+}
+
+export const getChatReferences = async (videoId = null) => {
+  const response = await apiClient.get('/api/chat/references', {
+    params: videoId ? { video_id: videoId } : {},
+  })
+  return response.data
+}
+
+export const deleteChatReference = async (refId) => {
+  const response = await apiClient.delete(`/api/chat/references/${refId}`)
+  return response.data
+}
+
+export const downloadTopicPdf = async (payload) => {
+  const response = await apiClient.post('/api/chat/topic-pdf', payload, {
+    responseType: 'blob',
+    timeout: 120000,
+  })
+  return response.data
+}
+
 export default apiClient
