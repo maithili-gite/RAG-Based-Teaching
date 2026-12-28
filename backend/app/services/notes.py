@@ -57,6 +57,27 @@ def _format_ts(seconds: Optional[float]) -> str:
     return f"{hrs:02d}:{mins:02d}:{secs:02d}" if hrs else f"{mins:02d}:{secs:02d}"
 
 
+def _parse_ts_to_seconds(ts_str: str) -> Optional[float]:
+    """Convert 'MM:SS' or 'HH:MM:SS' timestamp string to seconds."""
+    cleaned = str(ts_str or "").strip().strip("[]")
+    if not cleaned:
+        return None
+    parts = cleaned.split(":")
+    try:
+        if len(parts) == 1:
+            val = float(parts[0])
+            return val if val >= 0 else None
+        if len(parts) == 2:
+            mins, secs = int(parts[0]), float(parts[1])
+            return max(0.0, mins * 60 + secs)
+        if len(parts) == 3:
+            hrs, mins, secs = int(parts[0]), int(parts[1]), float(parts[2])
+            return max(0.0, hrs * 3600 + mins * 60 + secs)
+    except ValueError:
+        return None
+    return None
+
+
 def _condense_transcript(transcript_data: dict, max_chars: int = 5800) -> str:
     """Sample transcript segments evenly across the lecture with [MM:SS] timestamps."""
     segments = transcript_data.get("segments") or []
@@ -135,6 +156,33 @@ def _salvage_truncated_json(raw: str, video_title: str) -> dict:
     ):
         steps.append({"title": m.group(1).strip()[:45], "detail": m.group(2).strip()[:110]})
 
+    visual_moments: list[dict] = []
+    for m in re.finditer(
+        r'\{\s*"timestamp"\s*:\s*"([^"]*)"\s*,\s*"focus"\s*:\s*"([^"]*)"\s*,\s*"caption"\s*:\s*"((?:[^"\\]|\\.)*)"',
+        raw,
+    ):
+        ts_val = m.group(1).strip().strip("[]")
+        cap = m.group(3).strip()
+        if ts_val and cap:
+            visual_moments.append(
+                {
+                    "timestamp": ts_val,
+                    "focus": (m.group(2).strip().lower() or "slide"),
+                    "caption": cap,
+                }
+            )
+
+    if not visual_moments:
+        visual_moments = [
+            {
+                "timestamp": f["timestamp"],
+                "focus": "slide",
+                "caption": f"{f['topic']}: {f['fact']}",
+            }
+            for f in factors
+            if f.get("timestamp")
+        ][:4]
+
     return {
         "summary": summary or f"Structured study notes extracted from {video_title}.",
         "important_factors": factors,
@@ -145,7 +193,8 @@ def _salvage_truncated_json(raw: str, video_title: str) -> dict:
         "takeaways": takeaways,
         "diagram_title": f"{video_title} — Concept Flow",
         "diagram_steps": steps[:5],
-        "slide_captions": {},
+        "visual_moments": visual_moments,
+        "slide_captions": {vm["timestamp"]: vm["caption"] for vm in visual_moments if vm.get("timestamp")},
     }
 
 
@@ -203,6 +252,39 @@ def _parse_notes_json(raw_text: str, video_title: str) -> dict:
                 else {}
             )
 
+            raw_visual = parsed.get("visual_moments") or []
+            visual_moments: list[dict] = []
+            for item in raw_visual:
+                if isinstance(item, dict):
+                    ts = str(item.get("timestamp") or "").strip().strip("[]")
+                    focus = str(item.get("focus") or "slide").strip().lower()
+                    if focus not in {"diagram", "slide", "code"}:
+                        focus = "slide"
+                    caption = str(item.get("caption") or "").strip()
+                    if ts and caption and _parse_ts_to_seconds(ts) is not None:
+                        visual_moments.append(
+                            {
+                                "timestamp": ts,
+                                "focus": focus,
+                                "caption": caption,
+                            }
+                        )
+                        slide_captions.setdefault(ts, caption)
+
+            if not visual_moments:
+                for factor in important_factors:
+                    ts = str(factor.get("timestamp") or "").strip()
+                    if ts and _parse_ts_to_seconds(ts) is not None:
+                        cap = f"{factor['topic']}: {factor['fact']}"
+                        visual_moments.append(
+                            {
+                                "timestamp": ts,
+                                "focus": "slide",
+                                "caption": cap,
+                            }
+                        )
+                        slide_captions.setdefault(ts, cap)
+
             return {
                 "summary": str(parsed.get("summary") or "").strip(),
                 "important_factors": important_factors,
@@ -214,6 +296,7 @@ def _parse_notes_json(raw_text: str, video_title: str) -> dict:
                 ],
                 "diagram_title": str(parsed.get("diagram_title") or f"{video_title} — Concept Flow").strip(),
                 "diagram_steps": steps[:5],
+                "visual_moments": visual_moments[:6],
                 "slide_captions": slide_captions,
             }
     except Exception:
@@ -327,8 +410,10 @@ def generate_structured_study_notes(
     keyframe_labels: Optional[list[str]] = None,
 ) -> dict:
     """
-    Extract formatted important factors, summary, takeaways, English slide captions,
-    and a real PNG concept diagram directly from the lecture transcript.
+    Analyze the timestamped lecture audio transcript FIRST to extract:
+    - formatted important factors
+    - audio-anchored visual moments (only timestamps where diagrams/slides/code are taught)
+    - summary, takeaways, and a real PNG concept diagram.
     """
     api_key = (settings.groq_api_key or "").strip()
     if not api_key:
@@ -339,23 +424,18 @@ def generate_structured_study_notes(
         raise NotesGenerationError("Transcript is empty; cannot generate notes.")
 
     desc_line = f"Description: {video_description}\n" if video_description else ""
-    slide_hint = ""
-    if keyframe_labels:
-        slide_hint = (
-            f'\nAlso include "slide_captions": object mapping each timestamp in {keyframe_labels} '
-            "to a crisp 1-sentence English description of what is taught at that timestamp.\n"
-        )
 
     system_prompt = (
-        "You are an expert AI Teaching Assistant. Extract structured, high-accuracy study notes "
-        "in clean ENGLISH ONLY directly from the lecture transcript (translate any Hindi/Hinglish into clear English).\n"
-        "Return ONLY valid JSON with these exact keys (keep text concise so JSON never truncates):\n"
-        '- "summary": 2-3 crisp English sentences summarizing the lecture\n'
-        '- "important_factors": array of 5-6 objects {"timestamp": "MM:SS", "topic": "2-4 word title", "fact": "1 concise English sentence"}\n'
-        '- "takeaways": array of 3-4 short English study takeaways\n'
+        "You are an expert AI Teaching Assistant. Analyze the timestamped lecture audio transcript "
+        "and return structured study notes in clean ENGLISH ONLY (translate any Hindi/Hinglish into clear English).\n"
+        "Return ONLY valid JSON with these exact keys (keep text concise so JSON stays complete):\n"
+        '- "summary": 2 crisp English sentences summarizing the lecture\n'
+        '- "important_factors": array of 5 objects {"timestamp": "MM:SS", "topic": "2-4 word title", "fact": "1 concise English sentence"}\n'
+        '- "visual_moments": array of 3-4 objects {"timestamp": "MM:SS", "focus": "diagram|slide|code", "caption": "1 concise English sentence explaining the concept/diagram/code taught at that audio moment"}. '
+        "Pick ONLY timestamps where the speaker actively teaches a diagram, comparison, formula, concept slide, or code breakdown — SKIP greetings, intros, browser new-tab setup, or filler chatter!\n"
+        '- "takeaways": array of 3 short English study takeaways\n'
         '- "diagram_title": short English title for the concept diagram\n'
-        '- "diagram_steps": array of 4 objects {"title": "Short step", "detail": "Concise 6-12 word detail"} showing the lecture flow'
-        f"{slide_hint}"
+        '- "diagram_steps": array of 4 objects {"title": "Short step", "detail": "6-10 word detail"} showing the core concept flow'
     )
     user_prompt = (
         f"Lecture Title: {video_title}\n"
@@ -393,11 +473,36 @@ def generate_structured_study_notes(
     return notes
 
 
-def _smart_crop_diagram_region(img: Image.Image) -> tuple[Image.Image, float]:
+def _has_corner_webcam(region_rgb: np.ndarray) -> bool:
+    """Detect skin-tone presenter webcam overlay in a frame corner region."""
+    if region_rgb.size == 0:
+        return False
+    r = region_rgb[:, :, 0].astype(np.int16)
+    g = region_rgb[:, :, 1].astype(np.int16)
+    b = region_rgb[:, :, 2].astype(np.int16)
+    max_c = np.maximum(np.maximum(r, g), b)
+    min_c = np.minimum(np.minimum(r, g), b)
+    skin_mask = (
+        (r > 90)
+        & (g > 40)
+        & (b > 20)
+        & ((max_c - min_c) > 15)
+        & (np.abs(r - g) > 12)
+        & (r > g)
+        & (r > b)
+    )
+    return float(skin_mask.mean()) > 0.03
+
+
+def _smart_crop_diagram_region(
+    img: Image.Image,
+    focus: str = "slide",
+) -> tuple[Image.Image, float]:
     """
-    Crop a lecture video frame tightly around the active diagram/slide content area,
-    removing empty margins, corner watermarks, and isolated corner webcam overlays.
-    Returns (cropped_image, content_density_score).
+    Crop a lecture video frame tightly around ONLY the active diagram/slide/code pane,
+    removing outer window/browser chrome, watermarks, blank background margins, and
+    corner presenter webcam overlays.
+    Returns (cropped_image, educational_visual_score).
     """
     arr = np.asarray(img.convert("RGB"))
     h, w, _ = arr.shape
@@ -410,33 +515,48 @@ def _smart_crop_diagram_region(img: Image.Image) -> tuple[Image.Image, float]:
     gx = np.abs(np.diff(gray, axis=1, prepend=gray[:, :1]))
     gy = np.abs(np.diff(gray, axis=0, prepend=gray[:1, :]))
 
-    active = (color_diff > 22) | ((gx + gy) > 28)
+    active = (color_diff > 20) | ((gx + gy) > 26)
 
-    # Ignore tiny outer frame edges and top-right channel watermark
+    # Mask top window edge & bottom edge & corner channel watermark
     active[: int(0.04 * h), :] = False
-    active[int(0.92 * h) :, :] = False
+    active[int(0.93 * h) :, :] = False
     active[:, : int(0.02 * w)] = False
-    active[:, int(0.97 * w) :] = False
-    active[: int(0.14 * h), int(0.82 * w) :] = False
+    active[:, int(0.98 * w) :] = False
+    active[: int(0.14 * h), int(0.84 * w) :] = False
 
-    # If top-right is mostly empty background, mask isolated bottom-right webcam region
-    top_right_density = float(active[int(0.14 * h) : int(0.52 * h), int(0.72 * w) : int(0.96 * w)].mean())
-    left_center_density = float(active[int(0.10 * h) : int(0.85 * h), int(0.05 * w) : int(0.70 * w)].mean())
-    if top_right_density < 0.025 and left_center_density > 0.02:
-        active[int(0.54 * h) :, int(0.68 * w) :] = False
+    # Mask corner presenter webcam overlay ONLY when skin-tone portrait is detected
+    br_box = arr[int(0.52 * h) :, int(0.66 * w) :]
+    bl_box = arr[int(0.52 * h) :, : int(0.34 * w)]
 
-    density_score = float(active.mean())
+    if _has_corner_webcam(br_box):
+        active[int(0.54 * h) :, int(0.66 * w) :] = False
+    if _has_corner_webcam(bl_box):
+        active[int(0.54 * h) :, : int(0.34 * w)] = False
+
+    # Trim outer Chrome tabs / URL / bookmarks bar when inspecting screen-recorded code/DOM UI
+    if focus == "code":
+        active[: int(0.118 * h), :] = False
+
+    # Only apply left/right split-screen crop when one half is genuinely blank/sparse (< 0.04)
+    # and the opposite half holds dense code or diagram content (> 0.14).
+    left_active = float(active[int(0.12 * h) : int(0.88 * h), int(0.03 * w) : int(0.50 * w)].mean())
+    right_active = float(active[int(0.12 * h) : int(0.88 * h), int(0.52 * w) : int(0.97 * w)].mean())
+    if right_active > 0.14 and left_active < 0.04:
+        active[: int(0.118 * h), :] = False
+        active[:, : int(0.50 * w)] = False
+    elif left_active > 0.14 and right_active < 0.04:
+        active[:, int(0.58 * w) :] = False
+
     row_counts = active.sum(axis=1)
     col_counts = active.sum(axis=0)
-
     active_rows = np.where(row_counts >= max(6, int(0.01 * w)))[0]
     active_cols = np.where(col_counts >= max(6, int(0.01 * h)))[0]
 
     if len(active_rows) < 10 or len(active_cols) < 10:
-        return img, density_score
+        return img, 0.0
 
-    pad_x = max(18, int(0.03 * w))
-    pad_y = max(18, int(0.03 * h))
+    pad_x = max(14, int(0.025 * w))
+    pad_y = max(14, int(0.025 * h))
     y0 = max(0, int(active_rows[0]) - pad_y)
     y1 = min(h, int(active_rows[-1]) + pad_y)
     x0 = max(0, int(active_cols[0]) - pad_x)
@@ -444,10 +564,83 @@ def _smart_crop_diagram_region(img: Image.Image) -> tuple[Image.Image, float]:
 
     crop_w = x1 - x0
     crop_h = y1 - y0
-    if crop_w < int(0.28 * w) or crop_h < int(0.20 * h):
-        return img, density_score
+    if crop_w < int(0.20 * w) or crop_h < int(0.20 * h):
+        return img, 0.0
 
-    return img.crop((x0, y0, x1, y1)), density_score
+    cropped = img.crop((x0, y0, x1, y1))
+    cropped_active = active[y0:y1, x0:x1]
+    crop_density = float(cropped_active.mean())
+    edge_density = float(((gx[y0:y1, x0:x1] + gy[y0:y1, x0:x1]) > 32).mean())
+    accent_density = float((color_diff[y0:y1, x0:x1] > 45).mean())
+    visual_score = round(crop_density * 0.55 + edge_density * 0.35 + accent_density * 0.25, 4)
+
+    return cropped, visual_score
+
+
+def build_audio_target_moments(
+    notes: Optional[dict],
+    transcript_data: Optional[dict] = None,
+    count: int = 4,
+) -> list[dict]:
+    """
+    Build ordered, deduplicated target timestamps strictly anchored to the audio
+    transcript's `visual_moments` (with fallback to `important_factors`).
+    """
+    moments: list[dict] = []
+    seen_secs: list[float] = []
+
+    def _add(ts_str: str, caption: str, focus: str = "slide") -> None:
+        sec = _parse_ts_to_seconds(ts_str)
+        if sec is None:
+            return
+        if any(abs(sec - prev) < 10.0 for prev in seen_secs):
+            return
+        seen_secs.append(sec)
+        moments.append(
+            {
+                "timestamp": max(1.0, sec),
+                "label": _format_ts(sec),
+                "focus": focus,
+                "caption": caption.strip(),
+            }
+        )
+
+    if notes:
+        for vm in notes.get("visual_moments") or []:
+            _add(
+                str(vm.get("timestamp") or ""),
+                str(vm.get("caption") or ""),
+                str(vm.get("focus") or "slide"),
+            )
+            if len(moments) >= count:
+                return moments
+
+        for factor in notes.get("important_factors") or []:
+            _add(
+                str(factor.get("timestamp") or ""),
+                f"{factor.get('topic') or 'Concept'}: {factor.get('fact') or ''}",
+                "slide",
+            )
+            if len(moments) >= count:
+                return moments
+
+    if not moments and transcript_data:
+        segs = [s for s in (transcript_data.get("segments") or []) if str(s.get("text") or "").strip()]
+        if segs:
+            step = max(1, len(segs) // (count + 1))
+            for seg in segs[step::step][:count]:
+                sec = float(seg.get("start") or 1.0)
+                cap = _find_transcript_caption(transcript_data, sec) or "Concept explanation from lecture audio."
+                moments.append(
+                    {
+                        "timestamp": max(1.0, sec),
+                        "label": _format_ts(sec),
+                        "focus": "slide",
+                        "caption": cap,
+                    }
+                )
+
+    return moments[:count]
 
 
 def extract_lecture_keyframes(
@@ -455,12 +648,15 @@ def extract_lecture_keyframes(
     video_url: str,
     duration: Optional[float],
     transcript_data: Optional[dict] = None,
+    target_moments: Optional[list[dict]] = None,
     count: int = 4,
 ) -> list[dict]:
     """
-    Sample candidate frames across the lecture, deduplicate identical slides,
-    smart-crop each frame to ONLY its active diagram/slide area (trimming empty margins
-    and corner webcam), and return up to `count` clean frames.
+    Audio-driven visual frame extraction:
+    - Uses `target_moments` identified from the spoken transcript (`visual_moments` / `important_factors`).
+    - Probes shortly after each audio cue (+1.5s, and +4.5s if needed) so slides/diagrams have appeared.
+    - Filters out low-value / blank browser screens and deduplicates slides.
+    - Smart-crops each frame to ONLY the diagram/slide/code region (removing webcam/chrome).
     """
     ffmpeg_bin = get_ffmpeg_bin()
     stream_url = get_playable_video_url(storage_path or "", video_url or "")
@@ -473,27 +669,25 @@ def extract_lecture_keyframes(
         if segs:
             total_dur = float(segs[-1].get("end") or 0.0)
 
-    if total_dur <= 2:
-        timestamps = [1.0]
-    else:
-        fractions = [0.08, 0.20, 0.34, 0.48, 0.62, 0.76, 0.89]
-        timestamps = [round(max(1.0, total_dur * frac), 1) for frac in fractions]
+    moments = list(target_moments or [])
+    if not moments:
+        moments = build_audio_target_moments(None, transcript_data=transcript_data, count=count)
+    if not moments:
+        return []
 
     keyframes: list[dict] = []
     seen_hashes: list[np.ndarray] = []
     temp_dir = Path(tempfile.gettempdir()) / "rag_teaching_assistant" / "keyframes"
     temp_dir.mkdir(parents=True, exist_ok=True)
 
-    for idx, ts in enumerate(timestamps):
-        if len(keyframes) >= max(1, count):
-            break
-        out_jpg = temp_dir / f"frame_{idx}_{int(ts)}.jpg"
+    def _probe_frame(probe_ts: float, tag: str, focus: str) -> Optional[tuple[Image.Image, float, np.ndarray]]:
+        out_jpg = temp_dir / f"frame_{tag}_{int(probe_ts)}.jpg"
         try:
             cmd = [
                 ffmpeg_bin,
                 "-y",
                 "-ss",
-                str(ts),
+                str(round(probe_ts, 1)),
                 "-i",
                 stream_url,
                 "-frames:v",
@@ -512,35 +706,67 @@ def extract_lecture_keyframes(
                 check=False,
             )
             if result.returncode != 0 or not out_jpg.exists() or out_jpg.stat().st_size == 0:
-                continue
+                return None
 
             with Image.open(out_jpg) as raw_img:
-                cropped_img, density = _smart_crop_diagram_region(raw_img)
-                if density < 0.015:
-                    continue
-
+                cropped_img, score = _smart_crop_diagram_region(raw_img, focus=focus)
                 thumb = np.asarray(cropped_img.convert("L").resize((24, 24)), dtype=np.float32)
-                if any(np.mean(np.abs(thumb - prev)) < 7.5 for prev in seen_hashes):
-                    continue
-                seen_hashes.append(thumb)
-
-                buf = io.BytesIO()
-                cropped_img.save(buf, format="JPEG", quality=88)
-                img_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-
-                keyframes.append(
-                    {
-                        "timestamp": ts,
-                        "label": _format_ts(ts),
-                        "caption": _find_transcript_caption(transcript_data, ts),
-                        "image_base64": img_b64,
-                    }
-                )
+                return cropped_img.copy(), score, thumb
         except Exception as exc:
-            logger.debug("Keyframe extraction skipped at %.1fs: %s", ts, exc)
+            logger.debug("Keyframe probe failed at %.1fs: %s", probe_ts, exc)
+            return None
         finally:
             out_jpg.unlink(missing_ok=True)
 
+    max_ts = max(1.0, total_dur - 1.0) if total_dur > 2 else 1.0
+    for idx, moment in enumerate(moments):
+        if len(keyframes) >= max(1, count):
+            break
+
+        base_ts = float(moment.get("timestamp") or 1.0)
+        focus = str(moment.get("focus") or "slide")
+        caption = str(moment.get("caption") or "").strip() or _find_transcript_caption(transcript_data, base_ts)
+        label = str(moment.get("label") or _format_ts(base_ts))
+
+        probe_offsets = [1.5, 4.5, 8.0] if total_dur > 10 else [0.5]
+        best_candidate: Optional[tuple[Image.Image, float, np.ndarray, float]] = None
+
+        for p_idx, offset in enumerate(probe_offsets):
+            probe_ts = min(max_ts, max(1.0, base_ts + offset))
+            probed = _probe_frame(probe_ts, f"{idx}_{p_idx}", focus)
+            if probed is None:
+                continue
+            cropped_img, score, thumb = probed
+            is_dup = any(np.mean(np.abs(thumb - prev)) < 6.5 for prev in seen_hashes)
+            if is_dup:
+                continue
+            if best_candidate is None or score > best_candidate[1]:
+                best_candidate = (cropped_img, score, thumb, probe_ts)
+            # Accept immediately if frame has rich slide/diagram content
+            if score >= 0.085:
+                break
+
+        if best_candidate is None or best_candidate[1] < 0.032:
+            continue
+
+        cropped_img, _, thumb, _ = best_candidate
+        seen_hashes.append(thumb)
+
+        buf = io.BytesIO()
+        cropped_img.save(buf, format="JPEG", quality=88)
+        img_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+        keyframes.append(
+            {
+                "timestamp": base_ts,
+                "label": label,
+                "focus": focus,
+                "caption": caption,
+                "image_base64": img_b64,
+            }
+        )
+
+    keyframes.sort(key=lambda item: float(item.get("timestamp") or 0.0))
     return keyframes
 
 
