@@ -1,4 +1,5 @@
 import logging
+import re
 from typing import Optional
 
 from app.database import get_db_connection
@@ -6,9 +7,21 @@ from app.services.embedder import generate_embedding
 
 logger = logging.getLogger(__name__)
 
+_STOP_WORDS = {
+    "the", "is", "are", "was", "were", "a", "an", "and", "or", "in", "on", "of",
+    "to", "for", "with", "from", "by", "this", "that", "what", "how", "why",
+    "when", "where", "which", "who", "explain", "describe", "tell", "me", "about",
+    "video", "lecture", "does", "do", "did", "can", "you", "it",
+}
+
 
 class VectorStoreError(Exception):
     """Raised when Supabase pgvector storage or retrieval fails."""
+
+
+def _extract_query_terms(query: str) -> list[str]:
+    tokens = re.findall(r"[a-zA-Z0-9_+#.-]{2,}", query.lower())
+    return [t for t in tokens if t not in _STOP_WORDS]
 
 
 def store_video_chunks_in_pgvector(video_id: str, records: list[dict]) -> int:
@@ -70,17 +83,20 @@ def search_similar_chunks(
     top_k: int = 5,
 ) -> list[dict]:
     """
-    Hybrid search combining FastEmbed + Supabase pgvector cosine similarity (`<=>`)
-    with PostgreSQL full-text search (`tsvector` + `websearch_to_tsquery`),
-    strictly scoped to `video_id` and/or `user_id`.
+    Hybrid search combining:
+    1. FastEmbed + Supabase pgvector cosine similarity (`<=>`)
+    2. PostgreSQL full-text search (`tsvector` + `websearch_to_tsquery`)
+    3. Exact technical term/acronym overlap scoring
+    Returns top `top_k` deduplicated chunks with relevance percentages.
     """
     clean_query = (query or "").strip()
     if not clean_query:
         raise VectorStoreError("Search query cannot be empty.")
 
     query_vector = generate_embedding(clean_query)
+    query_terms = _extract_query_terms(clean_query)
     limit = max(1, top_k)
-    candidate_limit = max(15, limit * 3)
+    candidate_limit = max(18, limit * 4)
 
     where_clauses = ["vc.embedding IS NOT NULL"]
     vec_params_tail: list = []
@@ -116,6 +132,7 @@ def search_similar_chunks(
             ).fetchall()
 
             fts_scores: dict[str, float] = {}
+            fts_extra_rows: dict[str, dict] = {}
             try:
                 fts_where = [
                     "to_tsvector('english', vc.content) @@ websearch_to_tsquery('english', %s)"
@@ -133,6 +150,12 @@ def search_similar_chunks(
                     f"""
                     SELECT
                         vc.id,
+                        vc.video_id,
+                        vc.chunk_index,
+                        vc.start_time,
+                        vc.end_time,
+                        vc.content,
+                        CASE WHEN vc.embedding IS NOT NULL THEN (vc.embedding <=> %s::vector) ELSE 0.65 END AS distance,
                         ts_rank_cd(
                             to_tsvector('english', vc.content),
                             websearch_to_tsquery('english', %s)
@@ -143,23 +166,36 @@ def search_similar_chunks(
                     ORDER BY kw_rank DESC
                     LIMIT %s
                     """,
-                    fts_params,
+                    [query_vector, *fts_params],
                 ).fetchall()
                 if fts_rows:
                     max_rank = max(float(r["kw_rank"] or 0.0) for r in fts_rows) or 1.0
                     for r in fts_rows:
                         fts_scores[r["id"]] = float(r["kw_rank"] or 0.0) / max_rank
+                        fts_extra_rows[r["id"]] = r
             except Exception as fts_exc:
                 logger.debug("Full-text keyword boost skipped: %s", fts_exc)
     except Exception as exc:
         raise VectorStoreError(f"pgvector similarity search failed: {exc}") from exc
 
+    merged_rows: dict[str, dict] = {r["id"]: r for r in vec_rows}
+    for row_id, r in fts_extra_rows.items():
+        if row_id not in merged_rows:
+            merged_rows[row_id] = r
+
     scored_matches: list[tuple[float, dict]] = []
-    for row in vec_rows:
-        dist = float(row["distance"]) if row["distance"] is not None else 1.0
-        sim = 1.0 - dist
-        kw_boost = 0.15 * fts_scores.get(row["id"], 0.0)
-        combined = sim + kw_boost
+    for row_id, row in merged_rows.items():
+        dist = float(row["distance"]) if row["distance"] is not None else 0.75
+        sim = max(0.0, 1.0 - dist)
+        content_lower = (row["content"] or "").lower()
+        term_hits = (
+            sum(1 for t in query_terms if t in content_lower) / len(query_terms)
+            if query_terms
+            else 0.0
+        )
+        kw_score = max(fts_scores.get(row_id, 0.0), term_hits)
+        combined = (0.72 * sim) + (0.28 * kw_score)
+        effective_sim = max(sim, combined)
         scored_matches.append(
             (
                 combined,
@@ -172,8 +208,10 @@ def search_similar_chunks(
                     "start_time": float(row["start_time"]),
                     "end_time": float(row["end_time"]),
                     "distance": round(dist, 4),
-                    "similarity_score": round(sim, 4),
+                    "similarity_score": round(effective_sim, 4),
+                    "keyword_score": round(kw_score, 4),
                     "hybrid_score": round(combined, 4),
+                    "relevance_pct": min(99, max(1, round(effective_sim * 100))),
                 },
             )
         )

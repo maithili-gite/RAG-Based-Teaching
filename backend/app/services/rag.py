@@ -193,12 +193,13 @@ def _build_video_messages(
         "Answer the student's question using ONLY the provided lecture transcript excerpts "
         "and the ongoing conversation context below.\n"
         "Rules:\n"
-        "1. Rely strictly on the retrieved lecture content; cite relevant timestamps like [MM:SS] naturally.\n"
+        "1. Rely strictly on the retrieved lecture content. Cite the exact excerpt timestamp "
+        "in brackets like [00:39] or [02:31] for every key claim.\n"
         "2. Use conversation history to resolve follow-up pronouns ('it', 'that', 'second point').\n"
-        "3. If the answer is not present in the provided excerpts, reply clearly: "
+        "3. If a question asks for something completely absent from the excerpts, reply clearly: "
         f'"{NOT_FOUND_MESSAGE}"\n'
-        "4. Do not invent facts, external claims, or fake sources.\n"
-        "5. Format clearly with concise bullet points or numbered steps when helpful."
+        "4. If transcript segments contain non-English phrasing, summarize the concept cleanly in English.\n"
+        "5. Do not invent facts, external claims, or fake sources; structure multi-point answers clearly."
     )
 
     user_prompt = (
@@ -258,6 +259,7 @@ def _format_sources(video_title: str, relevant_matches: list[dict]) -> list[dict
             "start_time": m["start_time"],
             "end_time": m["end_time"],
             "similarity_score": m["similarity_score"],
+            "relevance_pct": m.get("relevance_pct"),
         }
         for m in relevant_matches
     ]

@@ -1092,18 +1092,6 @@ def generate_video_notes(
             detail="Transcript is not available yet. Complete transcription first.",
         )
 
-    try:
-        notes = generate_structured_study_notes(
-            video_title=row["title"],
-            transcript_data=transcript_data,
-            video_description=row.get("description") or "",
-        )
-    except NotesGenerationError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=str(exc),
-        ) from exc
-
     keyframes = (
         extract_lecture_keyframes(
             storage_path=row.get("storage_path") or "",
@@ -1115,6 +1103,24 @@ def generate_video_notes(
         if include_keyframes
         else []
     )
+
+    try:
+        notes = generate_structured_study_notes(
+            video_title=row["title"],
+            transcript_data=transcript_data,
+            video_description=row.get("description") or "",
+            keyframe_labels=[kf["label"] for kf in keyframes],
+        )
+    except NotesGenerationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+
+    slide_captions = notes.get("slide_captions") or {}
+    for kf in keyframes:
+        if slide_captions.get(kf["label"]):
+            kf["caption"] = slide_captions[kf["label"]]
 
     return {
         "status": "success",
@@ -1157,18 +1163,6 @@ def export_video_notes_pdf(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Transcript is not available yet. Complete transcription first.",
             )
-        try:
-            notes = generate_structured_study_notes(
-                video_title=row["title"],
-                transcript_data=transcript_data,
-                video_description=row.get("description") or "",
-            )
-        except NotesGenerationError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=str(exc),
-            ) from exc
-
         if keyframes is None and (not payload or payload.include_keyframes):
             keyframes = extract_lecture_keyframes(
                 storage_path=row.get("storage_path") or "",
@@ -1177,6 +1171,18 @@ def export_video_notes_pdf(
                 transcript_data=transcript_data,
                 count=4,
             )
+        try:
+            notes = generate_structured_study_notes(
+                video_title=row["title"],
+                transcript_data=transcript_data,
+                video_description=row.get("description") or "",
+                keyframe_labels=[kf["label"] for kf in (keyframes or [])],
+            )
+        except NotesGenerationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=str(exc),
+            ) from exc
 
     pdf_bytes = build_study_notes_pdf(
         video_title=row["title"],

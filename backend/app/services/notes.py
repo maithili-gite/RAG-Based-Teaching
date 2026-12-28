@@ -9,6 +9,7 @@ import textwrap
 from pathlib import Path
 from typing import Optional
 
+import numpy as np
 from fpdf import FPDF
 from groq import Groq
 from PIL import Image, ImageDraw, ImageFont
@@ -25,7 +26,7 @@ class NotesGenerationError(Exception):
 
 
 def _pdf_safe(text: str) -> str:
-    """Normalize common Unicode punctuation to Latin-1 safe characters for built-in FPDF fonts."""
+    """Sanitize text to clean Latin-1 for built-in PDF fonts without '?' noise."""
     if not text:
         return ""
     replacements = {
@@ -39,10 +40,14 @@ def _pdf_safe(text: str) -> str:
         "\u2026": "...",
         "\u00a0": " ",
         "\u2192": "->",
+        "\u2082": "2",
     }
     for src, dst in replacements.items():
         text = text.replace(src, dst)
-    return text.encode("latin-1", "replace").decode("latin-1")
+    # Strip non-Latin characters cleanly instead of turning them into '????'
+    ascii_chars = [ch if ord(ch) <= 255 else " " for ch in text]
+    cleaned = re.sub(r"\s{2,}", " ", "".join(ascii_chars)).strip()
+    return cleaned.encode("latin-1", "ignore").decode("latin-1")
 
 
 def _format_ts(seconds: Optional[float]) -> str:
@@ -68,12 +73,11 @@ def _condense_transcript(transcript_data: dict, max_chars: int = 5800) -> str:
         return joined
 
     step = max(1, len(full_lines) // 40)
-    sampled = full_lines[::step]
-    return "\n".join(sampled)[:max_chars]
+    return "\n".join(full_lines[::step])[:max_chars]
 
 
 def _find_transcript_caption(transcript_data: Optional[dict], timestamp: float) -> str:
-    """Return the spoken lecture snippet closest to `timestamp`."""
+    """Return a clean Latin-safe spoken snippet near `timestamp`, or empty if non-Latin."""
     if not transcript_data:
         return ""
     segments = transcript_data.get("segments") or []
@@ -83,7 +87,66 @@ def _find_transcript_caption(transcript_data: Optional[dict], timestamp: float) 
         segments,
         key=lambda s: abs(float(s.get("start") or 0.0) - timestamp),
     )
-    return str(best.get("text") or "").strip()
+    raw = str(best.get("text") or "").strip()
+    letters = [ch for ch in raw if ch.isalpha()]
+    if letters and sum(1 for ch in letters if ord(ch) > 127) / len(letters) > 0.2:
+        return ""
+    return _pdf_safe(raw)
+
+
+def _salvage_truncated_json(raw: str, video_title: str) -> dict:
+    """Extract readable fields via regex if LLM JSON output was ever truncated."""
+    summary_m = re.search(r'"summary"\s*:\s*"((?:[^"\\]|\\.)*)"', raw)
+    summary = summary_m.group(1) if summary_m else ""
+
+    factors: list[dict] = []
+    for m in re.finditer(
+        r'\{\s*"timestamp"\s*:\s*"([^"]*)"\s*,\s*"topic"\s*:\s*"([^"]*)"\s*,\s*"fact"\s*:\s*"((?:[^"\\]|\\.)*)"',
+        raw,
+    ):
+        factors.append(
+            {
+                "timestamp": m.group(1).strip(),
+                "topic": m.group(2).strip(),
+                "fact": m.group(3).strip(),
+            }
+        )
+
+    if not factors:
+        facts_block = re.search(r'"(?:facts_from_video|important_factors)"\s*:\s*\[([\s\S]*?)(?:\]|$)', raw)
+        if facts_block:
+            for item in re.findall(r'"((?:[^"\\]|\\.)*)"', facts_block.group(1)):
+                if item.strip():
+                    factors.append({"timestamp": "", "topic": "Key Fact", "fact": item.strip()})
+
+    takeaways: list[str] = []
+    tk_block = re.search(r'"takeaways"\s*:\s*\[([\s\S]*?)(?:\]|$)', raw)
+    if tk_block:
+        takeaways = [
+            x.strip()
+            for x in re.findall(r'"((?:[^"\\]|\\.)*)"', tk_block.group(1))
+            if x.strip()
+        ]
+
+    steps: list[dict] = []
+    for m in re.finditer(
+        r'\{\s*"title"\s*:\s*"([^"]*)"\s*,\s*"detail"\s*:\s*"((?:[^"\\]|\\.)*)"',
+        raw,
+    ):
+        steps.append({"title": m.group(1).strip()[:45], "detail": m.group(2).strip()[:110]})
+
+    return {
+        "summary": summary or f"Structured study notes extracted from {video_title}.",
+        "important_factors": factors,
+        "facts_from_video": [
+            f"[{f['timestamp']}] {f['topic']}: {f['fact']}" if f.get("timestamp") else f"{f['topic']}: {f['fact']}"
+            for f in factors
+        ],
+        "takeaways": takeaways,
+        "diagram_title": f"{video_title} — Concept Flow",
+        "diagram_steps": steps[:5],
+        "slide_captions": {},
+    }
 
 
 def _parse_notes_json(raw_text: str, video_title: str) -> dict:
@@ -95,6 +158,31 @@ def _parse_notes_json(raw_text: str, video_title: str) -> dict:
     try:
         parsed = json.loads(cleaned)
         if isinstance(parsed, dict):
+            raw_factors = (
+                parsed.get("important_factors")
+                or parsed.get("facts_from_video")
+                or parsed.get("key_concepts")
+                or []
+            )
+            important_factors: list[dict] = []
+            facts_flat: list[str] = []
+            for item in raw_factors:
+                if isinstance(item, dict):
+                    ts = str(item.get("timestamp") or "").strip().strip("[]")
+                    topic = str(item.get("topic") or "Key Concept").strip()
+                    fact = str(item.get("fact") or item.get("detail") or "").strip()
+                    if fact:
+                        important_factors.append({"timestamp": ts, "topic": topic, "fact": fact})
+                        prefix = f"[{ts}] " if ts else ""
+                        facts_flat.append(f"{prefix}{topic}: {fact}")
+                elif isinstance(item, str) and item.strip():
+                    text = item.strip()
+                    ts_m = re.match(r"^\[([^\]]+)\]\s*(.*)$", text)
+                    ts = ts_m.group(1) if ts_m else ""
+                    body = ts_m.group(2) if ts_m else text
+                    important_factors.append({"timestamp": ts, "topic": "Key Fact", "fact": body})
+                    facts_flat.append(text)
+
             raw_steps = parsed.get("diagram_steps") or []
             steps: list[dict] = []
             for item in raw_steps:
@@ -108,13 +196,17 @@ def _parse_notes_json(raw_text: str, video_title: str) -> dict:
                 elif isinstance(item, str) and item.strip():
                     steps.append({"title": item.strip()[:45], "detail": ""})
 
+            raw_captions = parsed.get("slide_captions") or {}
+            slide_captions = (
+                {str(k).strip(): str(v).strip() for k, v in raw_captions.items() if str(v).strip()}
+                if isinstance(raw_captions, dict)
+                else {}
+            )
+
             return {
                 "summary": str(parsed.get("summary") or "").strip(),
-                "facts_from_video": [
-                    str(x).strip()
-                    for x in (parsed.get("facts_from_video") or parsed.get("key_concepts") or [])
-                    if str(x).strip()
-                ],
+                "important_factors": important_factors,
+                "facts_from_video": facts_flat,
                 "takeaways": [
                     str(x).strip()
                     for x in (parsed.get("takeaways") or [])
@@ -122,21 +214,12 @@ def _parse_notes_json(raw_text: str, video_title: str) -> dict:
                 ],
                 "diagram_title": str(parsed.get("diagram_title") or f"{video_title} — Concept Flow").strip(),
                 "diagram_steps": steps[:5],
+                "slide_captions": slide_captions,
             }
     except Exception:
         pass
 
-    return {
-        "summary": raw_text.strip(),
-        "facts_from_video": [],
-        "takeaways": [],
-        "diagram_title": f"{video_title} — Lecture Flow",
-        "diagram_steps": [
-            {"title": "Introduction", "detail": "Core topic overview from lecture"},
-            {"title": "Key Concepts", "detail": "Definitions and mechanisms explained"},
-            {"title": "Applications", "detail": "Examples and key takeaways"},
-        ],
-    }
+    return _salvage_truncated_json(cleaned, video_title)
 
 
 def render_concept_diagram_png(
@@ -145,8 +228,8 @@ def render_concept_diagram_png(
     diagram_steps: list[dict],
 ) -> str:
     """
-    Render a real, crisp PNG flowchart/concept diagram using Pillow (`PIL`)
-    and return its base64-encoded PNG string (used in UI preview AND embedded in PDF).
+    Render a real PNG flowchart/concept diagram using Pillow (`PIL`)
+    and return its base64-encoded PNG string.
     """
     steps = diagram_steps or [
         {"title": video_title[:36] or "Lecture Overview", "detail": "Core concepts extracted from video"},
@@ -172,7 +255,6 @@ def render_concept_diagram_png(
     detail_font = ImageFont.load_default(size=14)
     badge_font = ImageFont.load_default(size=14)
 
-    # Top header bar
     draw.rectangle([0, 0, width, 56], fill=(13, 27, 42))
     draw.text((28, 17), _pdf_safe(diagram_title[:68]), fill=(0, 224, 255), font=title_font)
 
@@ -192,7 +274,6 @@ def render_concept_diagram_png(
             width=2,
         )
 
-        # Step badge pill
         badge_x = card_x + 18
         badge_y = y + 24
         badge_bg = (0, 224, 255) if is_last else (13, 27, 42)
@@ -204,7 +285,6 @@ def render_concept_diagram_png(
         )
         draw.text((badge_x + 11, badge_y + 12), f"{idx + 1:02d}", fill=badge_fg, font=badge_font)
 
-        # Node title & wrapped detail
         text_x = badge_x + 58
         draw.text(
             (text_x, y + 16),
@@ -223,7 +303,6 @@ def render_concept_diagram_png(
                     font=detail_font,
                 )
 
-        # Arrow connector to next box
         if not is_last:
             cx = width // 2
             arrow_top = y + card_h + 2
@@ -245,10 +324,11 @@ def generate_structured_study_notes(
     video_title: str,
     transcript_data: dict,
     video_description: str = "",
+    keyframe_labels: Optional[list[str]] = None,
 ) -> dict:
     """
-    Extract concrete timestamped facts, concepts, and a structured concept flow
-    directly from the video transcript, and render a real PNG diagram image.
+    Extract formatted important factors, summary, takeaways, English slide captions,
+    and a real PNG concept diagram directly from the lecture transcript.
     """
     api_key = (settings.groq_api_key or "").strip()
     if not api_key:
@@ -259,21 +339,29 @@ def generate_structured_study_notes(
         raise NotesGenerationError("Transcript is empty; cannot generate notes.")
 
     desc_line = f"Description: {video_description}\n" if video_description else ""
+    slide_hint = ""
+    if keyframe_labels:
+        slide_hint = (
+            f'\nAlso include "slide_captions": object mapping each timestamp in {keyframe_labels} '
+            "to a crisp 1-sentence English description of what is taught at that timestamp.\n"
+        )
+
     system_prompt = (
-        "You are an expert AI Teaching Assistant extracting study notes STRICTLY from a lecture transcript. "
-        "Every fact and diagram step MUST come directly from the video transcript.\n"
-        "Return ONLY valid JSON with these exact keys:\n"
-        '- "summary": 2-3 sentence overview grounded in the video\n'
-        '- "facts_from_video": array of 5-6 concrete facts, definitions, formulas, or examples from the video, prefixed with timestamp e.g. "[02:15] ..."\n'
-        '- "takeaways": array of 3-4 concise exam/study takeaways from the video\n'
-        '- "diagram_title": short title for the visual lecture flow diagram\n'
-        '- "diagram_steps": array of 4-5 objects {"title": "...", "detail": "..."} representing the logical concept flow explained in the video'
+        "You are an expert AI Teaching Assistant. Extract structured, high-accuracy study notes "
+        "in clean ENGLISH ONLY directly from the lecture transcript (translate any Hindi/Hinglish into clear English).\n"
+        "Return ONLY valid JSON with these exact keys (keep text concise so JSON never truncates):\n"
+        '- "summary": 2-3 crisp English sentences summarizing the lecture\n'
+        '- "important_factors": array of 5-6 objects {"timestamp": "MM:SS", "topic": "2-4 word title", "fact": "1 concise English sentence"}\n'
+        '- "takeaways": array of 3-4 short English study takeaways\n'
+        '- "diagram_title": short English title for the concept diagram\n'
+        '- "diagram_steps": array of 4 objects {"title": "Short step", "detail": "Concise 6-12 word detail"} showing the lecture flow'
+        f"{slide_hint}"
     )
     user_prompt = (
         f"Lecture Title: {video_title}\n"
         f"{desc_line}\n"
         f"Timestamped Transcript:\n{condensed}\n\n"
-        "Respond with valid JSON only:"
+        "Return complete, valid JSON:"
     )
 
     client = Groq(api_key=api_key)
@@ -284,8 +372,9 @@ def generate_structured_study_notes(
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
-            temperature=0.15,
-            max_tokens=min(490, settings.llm_max_tokens),
+            response_format={"type": "json_object"},
+            temperature=0.1,
+            max_tokens=850,
             stream=False,
         )
     except Exception as exc:
@@ -304,6 +393,63 @@ def generate_structured_study_notes(
     return notes
 
 
+def _smart_crop_diagram_region(img: Image.Image) -> tuple[Image.Image, float]:
+    """
+    Crop a lecture video frame tightly around the active diagram/slide content area,
+    removing empty margins, corner watermarks, and isolated corner webcam overlays.
+    Returns (cropped_image, content_density_score).
+    """
+    arr = np.asarray(img.convert("RGB"))
+    h, w, _ = arr.shape
+    if h < 120 or w < 160:
+        return img, 0.0
+
+    gray = np.mean(arr, axis=2)
+    bg_rgb = np.median(arr, axis=(0, 1))
+    color_diff = np.max(np.abs(arr.astype(np.int16) - bg_rgb.astype(np.int16)), axis=2)
+    gx = np.abs(np.diff(gray, axis=1, prepend=gray[:, :1]))
+    gy = np.abs(np.diff(gray, axis=0, prepend=gray[:1, :]))
+
+    active = (color_diff > 22) | ((gx + gy) > 28)
+
+    # Ignore tiny outer frame edges and top-right channel watermark
+    active[: int(0.04 * h), :] = False
+    active[int(0.92 * h) :, :] = False
+    active[:, : int(0.02 * w)] = False
+    active[:, int(0.97 * w) :] = False
+    active[: int(0.14 * h), int(0.82 * w) :] = False
+
+    # If top-right is mostly empty background, mask isolated bottom-right webcam region
+    top_right_density = float(active[int(0.14 * h) : int(0.52 * h), int(0.72 * w) : int(0.96 * w)].mean())
+    left_center_density = float(active[int(0.10 * h) : int(0.85 * h), int(0.05 * w) : int(0.70 * w)].mean())
+    if top_right_density < 0.025 and left_center_density > 0.02:
+        active[int(0.54 * h) :, int(0.68 * w) :] = False
+
+    density_score = float(active.mean())
+    row_counts = active.sum(axis=1)
+    col_counts = active.sum(axis=0)
+
+    active_rows = np.where(row_counts >= max(6, int(0.01 * w)))[0]
+    active_cols = np.where(col_counts >= max(6, int(0.01 * h)))[0]
+
+    if len(active_rows) < 10 or len(active_cols) < 10:
+        return img, density_score
+
+    pad_x = max(18, int(0.03 * w))
+    pad_y = max(18, int(0.03 * h))
+    y0 = max(0, int(active_rows[0]) - pad_y)
+    y1 = min(h, int(active_rows[-1]) + pad_y)
+    x0 = max(0, int(active_cols[0]) - pad_x)
+    x1 = min(w, int(active_cols[-1]) + pad_x)
+
+    crop_w = x1 - x0
+    crop_h = y1 - y0
+    if crop_w < int(0.28 * w) or crop_h < int(0.20 * h):
+        return img, density_score
+
+    return img.crop((x0, y0, x1, y1)), density_score
+
+
 def extract_lecture_keyframes(
     storage_path: str,
     video_url: str,
@@ -312,9 +458,9 @@ def extract_lecture_keyframes(
     count: int = 4,
 ) -> list[dict]:
     """
-    Extract `count` real video slide/diagram keyframes directly via FFmpeg HTTP
-    byte-range seeking, pairing each screenshot with the spoken transcript caption
-    at that exact moment.
+    Sample candidate frames across the lecture, deduplicate identical slides,
+    smart-crop each frame to ONLY its active diagram/slide area (trimming empty margins
+    and corner webcam), and return up to `count` clean frames.
     """
     ffmpeg_bin = get_ffmpeg_bin()
     stream_url = get_playable_video_url(storage_path or "", video_url or "")
@@ -330,14 +476,17 @@ def extract_lecture_keyframes(
     if total_dur <= 2:
         timestamps = [1.0]
     else:
-        fractions = [0.12, 0.36, 0.62, 0.86][: max(1, count)]
+        fractions = [0.08, 0.20, 0.34, 0.48, 0.62, 0.76, 0.89]
         timestamps = [round(max(1.0, total_dur * frac), 1) for frac in fractions]
 
     keyframes: list[dict] = []
+    seen_hashes: list[np.ndarray] = []
     temp_dir = Path(tempfile.gettempdir()) / "rag_teaching_assistant" / "keyframes"
     temp_dir.mkdir(parents=True, exist_ok=True)
 
     for idx, ts in enumerate(timestamps):
+        if len(keyframes) >= max(1, count):
+            break
         out_jpg = temp_dir / f"frame_{idx}_{int(ts)}.jpg"
         try:
             cmd = [
@@ -350,7 +499,7 @@ def extract_lecture_keyframes(
                 "-frames:v",
                 "1",
                 "-vf",
-                "scale=720:-1",
+                "scale=960:-1",
                 "-q:v",
                 "3",
                 str(out_jpg),
@@ -362,8 +511,23 @@ def extract_lecture_keyframes(
                 timeout=20,
                 check=False,
             )
-            if result.returncode == 0 and out_jpg.exists() and out_jpg.stat().st_size > 0:
-                img_b64 = base64.b64encode(out_jpg.read_bytes()).decode("ascii")
+            if result.returncode != 0 or not out_jpg.exists() or out_jpg.stat().st_size == 0:
+                continue
+
+            with Image.open(out_jpg) as raw_img:
+                cropped_img, density = _smart_crop_diagram_region(raw_img)
+                if density < 0.015:
+                    continue
+
+                thumb = np.asarray(cropped_img.convert("L").resize((24, 24)), dtype=np.float32)
+                if any(np.mean(np.abs(thumb - prev)) < 7.5 for prev in seen_hashes):
+                    continue
+                seen_hashes.append(thumb)
+
+                buf = io.BytesIO()
+                cropped_img.save(buf, format="JPEG", quality=88)
+                img_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
                 keyframes.append(
                     {
                         "timestamp": ts,
@@ -386,8 +550,8 @@ def build_study_notes_pdf(
     keyframes: Optional[list[dict]] = None,
 ) -> bytes:
     """
-    Render structured video-extracted facts, real PNG concept diagram, and
-    video slide/diagram keyframes into a clean PDF (with zero Mermaid code).
+    Render polished, well-formatted study notes, important factors, real PNG concept
+    diagram, and cropped video diagram/slide frames into a clean PDF.
     """
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=15)
@@ -411,29 +575,58 @@ def build_study_notes_pdf(
 
     def section_heading(title: str) -> None:
         pdf.ln(3)
-        pdf.set_font("Helvetica", "B", 12)
-        pdf.set_text_color(27, 38, 59)
+        pdf.set_font("Helvetica", "B", 12.5)
+        pdf.set_text_color(13, 27, 42)
         pdf.cell(0, 8, _pdf_safe(title), ln=1)
         pdf.set_draw_color(0, 224, 255)
-        pdf.line(14, pdf.get_y(), 75, pdf.get_y())
-        pdf.ln(3)
+        pdf.set_line_width(0.6)
+        pdf.line(14, pdf.get_y(), 78, pdf.get_y())
+        pdf.set_line_width(0.2)
+        pdf.ln(3.5)
         pdf.set_text_color(30, 41, 59)
         pdf.set_font("Helvetica", "", 10.5)
 
-    # Summary
-    if notes.get("summary"):
+    # 1. Executive Summary
+    summary_text = _pdf_safe(notes.get("summary") or "")
+    if summary_text and not summary_text.lstrip().startswith("{"):
         section_heading("Executive Summary")
-        pdf.multi_cell(0, 6, _pdf_safe(notes["summary"]))
+        pdf.multi_cell(0, 6, summary_text)
 
-    # Facts extracted from video
-    facts = notes.get("facts_from_video") or notes.get("key_concepts") or []
-    if facts:
-        section_heading("Key Facts Extracted From Video")
-        for item in facts:
-            pdf.multi_cell(0, 6, _pdf_safe(f"* {item}"))
-            pdf.ln(1)
+    # 2. Important Factors & Facts Extracted From Video
+    important_factors = notes.get("important_factors") or []
+    if not important_factors and notes.get("facts_from_video"):
+        for raw_f in notes["facts_from_video"]:
+            m = re.match(r"^\[([^\]]+)\]\s*(.*)$", str(raw_f))
+            important_factors.append(
+                {
+                    "timestamp": m.group(1) if m else "",
+                    "topic": "Key Concept",
+                    "fact": m.group(2) if m else str(raw_f),
+                }
+            )
 
-    # Real rendered concept diagram image (never raw Mermaid text)
+    if important_factors:
+        section_heading("Important Factors & Facts From Video")
+        for factor in important_factors:
+            if pdf.get_y() > 260:
+                pdf.add_page()
+            ts = _pdf_safe(str(factor.get("timestamp") or ""))
+            topic = _pdf_safe(str(factor.get("topic") or "Key Concept"))
+            fact = _pdf_safe(str(factor.get("fact") or ""))
+            if not fact:
+                continue
+
+            pdf.set_fill_color(241, 245, 249)
+            pdf.set_font("Helvetica", "B", 10)
+            pdf.set_text_color(13, 27, 42)
+            header_line = f"[{ts}]  {topic}" if ts else topic
+            pdf.cell(0, 6.5, header_line, ln=1, fill=True)
+            pdf.set_font("Helvetica", "", 10)
+            pdf.set_text_color(51, 65, 85)
+            pdf.multi_cell(0, 5.5, fact)
+            pdf.ln(2.5)
+
+    # 3. Real Rendered Concept Flow Diagram
     diagram_b64 = notes.get("diagram_image_base64") or ""
     if not diagram_b64 and notes.get("diagram_steps"):
         diagram_b64 = render_concept_diagram_png(
@@ -458,10 +651,11 @@ def build_study_notes_pdf(
         finally:
             diag_path.unlink(missing_ok=True)
 
-    # Video Slide / Diagram Keyframes
+    # 4. Cropped Diagram & Slide Areas Extracted From Video
     frames = keyframes or []
+    slide_captions = notes.get("slide_captions") or {}
     if frames:
-        section_heading("Visual Slides & Frames Extracted From Video")
+        section_heading("Extracted Diagrams & Slides From Video")
         temp_dir = Path(tempfile.gettempdir()) / "rag_teaching_assistant" / "pdf_imgs"
         temp_dir.mkdir(parents=True, exist_ok=True)
         for idx, kf in enumerate(frames):
@@ -473,28 +667,33 @@ def build_study_notes_pdf(
                 img_path.write_bytes(base64.b64decode(b64))
                 if pdf.get_y() > 195:
                     pdf.add_page()
+                ts_label = str(kf.get("label") or "00:00")
                 pdf.set_font("Helvetica", "B", 10)
                 pdf.set_text_color(13, 27, 42)
-                pdf.cell(0, 6, _pdf_safe(f"Timestamp: {kf.get('label', '00:00')}"), ln=1)
-                pdf.image(str(img_path), w=138)
+                pdf.cell(0, 6, _pdf_safe(f"Slide / Diagram Region at {ts_label}"), ln=1)
+                pdf.image(str(img_path), w=142)
                 pdf.ln(2)
-                caption = (kf.get("caption") or "").strip()
+                caption = _pdf_safe(
+                    slide_captions.get(ts_label) or kf.get("caption") or ""
+                )
                 if caption:
                     pdf.set_font("Helvetica", "I", 9.5)
                     pdf.set_text_color(71, 85, 105)
-                    pdf.multi_cell(0, 5, _pdf_safe(f'"{caption}"'))
+                    pdf.multi_cell(0, 5, caption)
                 pdf.ln(4)
             except Exception as exc:
                 logger.debug("Skipping keyframe image in PDF: %s", exc)
             finally:
                 img_path.unlink(missing_ok=True)
 
-    # Takeaways
+    # 5. Study Takeaways
     takeaways = notes.get("takeaways") or []
     if takeaways:
-        section_heading("Study Takeaways")
+        section_heading("Key Study Takeaways")
         for idx, item in enumerate(takeaways, start=1):
-            pdf.multi_cell(0, 6, _pdf_safe(f"{idx}. {item}"))
-            pdf.ln(1)
+            clean_item = _pdf_safe(str(item))
+            if clean_item:
+                pdf.multi_cell(0, 6, f"{idx}. {clean_item}")
+                pdf.ln(1)
 
     return bytes(pdf.output())

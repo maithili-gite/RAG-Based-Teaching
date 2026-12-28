@@ -70,7 +70,8 @@ export default function StudyNotesPanel({
     }
   }
 
-  const facts =
+  const importantFactors = notesData?.notes?.important_factors || []
+  const factsFallback =
     notesData?.notes?.facts_from_video ||
     notesData?.notes?.key_concepts ||
     []
@@ -109,7 +110,7 @@ export default function StudyNotesPanel({
           <IconSparkles size={20} />
           <p>
             {canGenerate
-              ? 'Extract timestamped facts, real concept flow diagrams, and slide/diagram frames directly from this video, then download as a PDF.'
+              ? 'Extract formatted important factors, real concept flow diagrams, and cropped diagram/slide frames directly from this video, then download as a PDF.'
               : 'Complete video transcription first to generate visual study notes and PDF.'}
           </p>
         </div>
@@ -122,15 +123,34 @@ export default function StudyNotesPanel({
             </section>
           )}
 
-          {facts.length > 0 && (
+          {importantFactors.length > 0 ? (
             <section className="notes-block">
-              <h3>Key Facts Extracted From Video</h3>
-              <ul>
-                {facts.map((item, idx) => (
-                  <li key={idx}>{item}</li>
+              <h3>Important Factors &amp; Facts From Video</h3>
+              <ul className="factors-list">
+                {importantFactors.map((factor, idx) => (
+                  <li key={idx} className="factor-item">
+                    <div className="factor-header">
+                      {factor.timestamp && (
+                        <span className="factor-ts">{factor.timestamp}</span>
+                      )}
+                      <strong>{factor.topic}</strong>
+                    </div>
+                    <p>{factor.fact}</p>
+                  </li>
                 ))}
               </ul>
             </section>
+          ) : (
+            factsFallback.length > 0 && (
+              <section className="notes-block">
+                <h3>Important Factors &amp; Facts From Video</h3>
+                <ul>
+                  {factsFallback.map((item, idx) => (
+                    <li key={idx}>{item}</li>
+                  ))}
+                </ul>
+              </section>
+            )
           )}
 
           {notesData.notes?.diagram_image_base64 && (

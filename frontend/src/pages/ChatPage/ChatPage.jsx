@@ -573,6 +573,7 @@ export default function ChatPage() {
                       <IconClock size={12} />
                       <span>
                         {formatTimestamp(src.start_time)} - {formatTimestamp(src.end_time)}
+                        {src.relevance_pct ? ` • ${src.relevance_pct}% match` : ''}
                       </span>
                     </button>
                     <p className="source-excerpt">{src.text}</p>
