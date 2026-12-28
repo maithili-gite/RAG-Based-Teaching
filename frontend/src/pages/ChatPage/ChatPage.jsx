@@ -10,6 +10,7 @@ import {
 } from '../../services/api'
 import EmptyState from '../../components/EmptyState/EmptyState'
 import StudyNotesPanel from '../../components/StudyNotesPanel/StudyNotesPanel'
+import ChatMessageRenderer from '../../components/ChatMessageRenderer/ChatMessageRenderer'
 import { IconChat, IconSend, IconClock, IconVideo } from '../../components/Icons/Icons'
 import './ChatPage.css'
 
@@ -414,11 +415,21 @@ export default function ChatPage() {
                           : 'General AI Answer'}
                       </span>
                     )}
-                    <p>
-                      {item.isStreaming && !item.content
-                        ? 'Generating response...'
-                        : item.content}
-                    </p>
+                    {item.role === 'assistant' ? (
+                      item.isStreaming && !item.content ? (
+                        <p>Generating response...</p>
+                      ) : (
+                        <ChatMessageRenderer
+                          content={item.content}
+                          isStreaming={Boolean(item.isStreaming)}
+                          onJumpToTimestamp={
+                            item.mode === 'video' ? handleJumpToTimestamp : null
+                          }
+                        />
+                      )
+                    ) : (
+                      <p>{item.content}</p>
+                    )}
                     {item.role === 'assistant' &&
                       item.mode === 'video' &&
                       item.sources?.length > 0 && (

@@ -199,7 +199,9 @@ def _build_video_messages(
         "3. If a question asks for something completely absent from the excerpts, reply clearly: "
         f'"{NOT_FOUND_MESSAGE}"\n'
         "4. If transcript segments contain non-English phrasing, summarize the concept cleanly in English.\n"
-        "5. Do not invent facts, external claims, or fake sources; structure multi-point answers clearly."
+        "5. Format answers cleanly using clear headings, concise paragraphs, and numbered or bulleted lists without cluttering text with raw asterisks.\n"
+        "6. Only include a Mermaid diagram when the student explicitly asks for a diagram/flowchart/mindmap; when included, wrap it in ```mermaid using flowchart TD, plain ASCII arrows (-->), and quoted labels like A[\"Concept\"] without HTML tags like <b> or <br/>.\n"
+        "7. Do not invent facts, external claims, or fake sources."
     )
 
     user_prompt = (
@@ -234,8 +236,9 @@ def _build_general_messages(
         "Computer Networks, Data Structures, and Mathematics.\n"
         "Guidelines:\n"
         "1. Use prior conversation turns to keep full context across follow-up questions.\n"
-        "2. Explain concepts clearly with concrete examples and concise structure.\n"
-        "3. Do not claim to reference an uploaded lecture video or invent video timestamps."
+        "2. Explain concepts clearly with concrete examples, clean headings, and bulleted/numbered lists without cluttering text with raw asterisks.\n"
+        "3. Only include a Mermaid diagram when the student explicitly asks for a diagram/flowchart/visual map; when included, wrap it in ```mermaid using flowchart TD, plain ASCII arrows (-->), and quoted labels like A[\"Concept\"] without HTML tags like <b> or <br/>.\n"
+        "4. Do not claim to reference an uploaded lecture video or invent video timestamps."
     )
 
     messages = [{"role": "system", "content": system_prompt}]
