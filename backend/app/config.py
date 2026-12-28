@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     # RAG & Embeddings
     fastembed_model: str = "BAAI/bge-small-en-v1.5"
     rag_min_similarity: float = 0.28
-    llm_max_tokens: int = 1024
+    llm_max_tokens: int = 500
 
     model_config = SettingsConfigDict(
         env_file=str(ENV_FILE) if ENV_FILE.exists() else ".env",
