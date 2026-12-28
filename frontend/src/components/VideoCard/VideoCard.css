@@ -1,0 +1,114 @@
+.video-card {
+  padding: 1.35rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.video-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.video-card-thumb {
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+  background-color: var(--color-bg-light);
+  color: var(--color-navy-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.video-status-badge {
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 0.25rem 0.65rem;
+  border-radius: 999px;
+  text-transform: capitalize;
+}
+
+.video-status-badge.status-final-completed,
+.video-status-badge.status-embedded,
+.video-status-badge.status-chunked,
+.video-status-badge.status-completed,
+.video-status-badge.status-extracted {
+  background-color: rgba(16, 185, 129, 0.12);
+  color: #047857;
+}
+
+.video-status-badge.status-indexing,
+.video-status-badge.status-embedding,
+.video-status-badge.status-preprocessing,
+.video-status-badge.status-transcribing,
+.video-status-badge.status-extracting {
+  background-color: rgba(245, 158, 11, 0.14);
+  color: #B45309;
+}
+
+.video-card-error {
+  margin: 0;
+  font-size: 0.82rem;
+  color: #B91C1C;
+  background-color: rgba(239, 68, 68, 0.08);
+  padding: 0.5rem 0.65rem;
+  border-radius: 6px;
+}
+
+.video-status-badge.status-failed {
+  background-color: rgba(239, 68, 68, 0.12);
+  color: #B91C1C;
+}
+
+.video-status-badge.status-uploaded {
+  background-color: var(--color-cyan-soft);
+  color: var(--color-navy-dark);
+}
+
+.video-extract-btn {
+  flex-basis: 100%;
+}
+
+.video-card-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--color-navy-dark);
+}
+
+.video-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.85rem;
+  color: var(--color-text-secondary);
+}
+
+.video-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-top: auto;
+  padding-top: 0.4rem;
+}
+
+.video-card-actions .btn {
+  flex: 1;
+  min-width: 130px;
+  padding: 0.55rem 0.85rem;
+  font-size: 0.85rem;
+}
+
+.video-delete-btn {
+  flex-basis: 100%;
+  background-color: var(--color-white);
+  color: #B91C1C;
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+.video-delete-btn:hover:not(:disabled) {
+  background-color: rgba(239, 68, 68, 0.08);
+  border-color: #EF4444;
+}

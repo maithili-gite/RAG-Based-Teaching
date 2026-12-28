@@ -1,0 +1,147 @@
+import logging
+import mimetypes
+from pathlib import Path
+from typing import Optional
+
+import requests
+from supabase import Client, create_client
+
+from app.config import settings
+
+logger = logging.getLogger(__name__)
+
+_supabase_client: Optional[Client] = None
+
+
+class StorageError(RuntimeError):
+    """Raised when Supabase Storage upload, download, or deletion fails."""
+
+
+def get_supabase_client() -> Client:
+    """Return a cached Supabase client using the service role key."""
+    global _supabase_client
+    if _supabase_client is None:
+        url = (settings.supabase_url or "").strip()
+        key = (settings.supabase_service_role_key or "").strip()
+        if not url or not key:
+            raise StorageError(
+                "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be configured."
+            )
+        _supabase_client = create_client(url, key)
+    return _supabase_client
+
+
+def _guess_content_type(filename: str) -> str:
+    ext = Path(filename).suffix.lower()
+    mapping = {
+        ".mp4": "video/mp4",
+        ".mov": "video/quicktime",
+        ".avi": "video/x-msvideo",
+        ".mkv": "video/x-matroska",
+    }
+    return mapping.get(ext) or mimetypes.guess_type(filename)[0] or "application/octet-stream"
+
+
+def upload_video_to_supabase(
+    local_file_path: Path,
+    video_id: str,
+    original_filename: str,
+) -> tuple[str, str]:
+    """
+    Upload a video file to Supabase Storage and return (storage_path, video_url).
+    Uses the bucket's public URL (or falls back to a long-lived signed URL).
+    """
+    client = get_supabase_client()
+    bucket = settings.supabase_storage_bucket
+    ext = Path(original_filename).suffix.lower() or ".mp4"
+    storage_path = f"{video_id}/{video_id}{ext}"
+    content_type = _guess_content_type(original_filename)
+
+    try:
+        with open(local_file_path, "rb") as f:
+            client.storage.from_(bucket).upload(
+                path=storage_path,
+                file=f,
+                file_options={"content-type": content_type, "upsert": "true"},
+            )
+    except Exception as exc:
+        raise StorageError(f"Failed to upload video to Supabase Storage: {exc}") from exc
+
+    public_url = client.storage.from_(bucket).get_public_url(storage_path)
+    if not public_url:
+        raise StorageError("Supabase Storage did not return a public video URL.")
+
+    return storage_path, public_url
+
+
+def get_playable_video_url(storage_path: str, stored_url: str) -> str:
+    """
+    Return a playable URL for the lecture video player.
+    Generates a fresh signed URL when possible (works for both private and public buckets),
+    falling back to the stored public URL.
+    """
+    if storage_path:
+        try:
+            client = get_supabase_client()
+            signed = client.storage.from_(settings.supabase_storage_bucket).create_signed_url(
+                storage_path, 3600
+            )
+            if isinstance(signed, dict):
+                url = signed.get("signedURL") or signed.get("signedUrl")
+                if url:
+                    return url
+        except Exception as exc:
+            logger.debug("Could not create signed URL, using stored URL: %s", exc)
+    return stored_url
+
+
+def download_video_to_temp(
+    storage_path: str,
+    video_url: str,
+    destination_path: Path,
+) -> Path:
+    """
+    Stream a video from Supabase Storage to a temporary local path in 1 MB chunks
+    (keeping memory usage minimal on 512 MB free-tier containers).
+    """
+    destination_path.parent.mkdir(parents=True, exist_ok=True)
+    stream_url = get_playable_video_url(storage_path, video_url)
+
+    if stream_url:
+        try:
+            with requests.get(stream_url, stream=True, timeout=180) as resp:
+                resp.raise_for_status()
+                with open(destination_path, "wb") as f:
+                    for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                        if chunk:
+                            f.write(chunk)
+            if destination_path.exists() and destination_path.stat().st_size > 0:
+                return destination_path
+        except Exception as exc:
+            destination_path.unlink(missing_ok=True)
+            logger.warning("HTTP stream download failed, trying Supabase SDK: %s", exc)
+
+    if storage_path and settings.supabase_url and settings.supabase_service_role_key:
+        try:
+            client = get_supabase_client()
+            data = client.storage.from_(settings.supabase_storage_bucket).download(storage_path)
+            with open(destination_path, "wb") as f:
+                f.write(data)
+            if destination_path.exists() and destination_path.stat().st_size > 0:
+                return destination_path
+        except Exception as exc:
+            destination_path.unlink(missing_ok=True)
+            raise StorageError(f"Failed to download video from storage: {exc}") from exc
+
+    raise StorageError("No valid video URL or storage path available to download.")
+
+
+def delete_video_from_supabase(storage_path: str) -> None:
+    """Delete a video object from Supabase Storage."""
+    if not storage_path:
+        return
+    try:
+        client = get_supabase_client()
+        client.storage.from_(settings.supabase_storage_bucket).remove([storage_path])
+    except Exception as exc:
+        logger.warning("Failed to delete '%s' from Supabase Storage: %s", storage_path, exc)
