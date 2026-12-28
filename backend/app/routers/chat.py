@@ -18,6 +18,11 @@ from pydantic import BaseModel, Field
 from app.database import get_db_connection
 from app.services.auth import get_current_user
 from app.services.embedder import EmbeddingError
+from app.services.interactive import (
+    InteractiveWidgetError,
+    detect_chat_activity_request,
+    generate_interactive_chat_widget,
+)
 from app.services.notes import NotesGenerationError, generate_topic_notes_and_pdf
 from app.services.rag import (
     GroqConnectionError,
@@ -677,6 +682,60 @@ def ask_question(
             "metadata": assistant_meta,
         }
 
+    activity_req = detect_chat_activity_request(clean_question)
+    if activity_req:
+        video_row = None
+        if ctx.get("video_id"):
+            with get_db_connection() as conn:
+                vrow = conn.execute(
+                    """
+                    SELECT id, title, description, duration, storage_path, video_url, transcript_json
+                    FROM videos
+                    WHERE id = %s AND user_id = %s
+                    """,
+                    (ctx["video_id"], ctx["user_id"]),
+                ).fetchone()
+            if vrow:
+                video_row = dict(vrow)
+        try:
+            answer_text, assistant_meta = generate_interactive_chat_widget(
+                kind=activity_req["kind"],
+                topic=activity_req.get("topic") or "",
+                video_row=video_row,
+                references=references,
+                history=ctx["history"],
+            )
+        except InteractiveWidgetError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=str(exc),
+            ) from exc
+
+        stored_mode = (
+            "video"
+            if ctx.get("video_id") and ctx.get("kind") == "video"
+            else "general"
+        )
+        _save_chat_turn(
+            user_id=ctx["user_id"],
+            video_id=ctx["video_id"],
+            mode=stored_mode,
+            question=clean_question,
+            answer=answer_text,
+            sources=[],
+            user_metadata=user_meta,
+            assistant_metadata=assistant_meta,
+        )
+        return {
+            "status": "success",
+            "video_id": ctx["video_id"],
+            "question": clean_question,
+            "mode": stored_mode,
+            "answer": answer_text,
+            "sources": [],
+            "metadata": assistant_meta,
+        }
+
     try:
         if ctx["kind"] in ("general", "general_with_video_id"):
             result = generate_general_educational_answer(
@@ -759,6 +818,7 @@ def ask_question_stream(
         else {}
     )
     topic_pdf_name = detect_topic_pdf_request(clean_question)
+    activity_req = None if topic_pdf_name else detect_chat_activity_request(clean_question)
 
     def event_stream():
         try:
@@ -778,6 +838,67 @@ def ask_question_stream(
                     ctx=ctx,
                     reference_ids=payload.reference_ids,
                     references=references,
+                )
+                _save_chat_turn(
+                    user_id=ctx["user_id"],
+                    video_id=ctx["video_id"],
+                    mode=mode_out,
+                    question=clean_question,
+                    answer=answer_text,
+                    sources=[],
+                    user_metadata=user_meta,
+                    assistant_metadata=assistant_meta,
+                )
+                yield {
+                    "event": "replace",
+                    "mode": mode_out,
+                    "answer": answer_text,
+                    "sources": [],
+                    "metadata": assistant_meta,
+                }
+                yield {
+                    "event": "done",
+                    "status": "success",
+                    "video_id": ctx["video_id"],
+                    "question": clean_question,
+                    "mode": mode_out,
+                    "answer": answer_text,
+                    "sources": [],
+                    "metadata": assistant_meta,
+                }
+                return
+
+            if activity_req:
+                mode_out = (
+                    "video"
+                    if ctx.get("video_id") and ctx.get("kind") == "video"
+                    else "general"
+                )
+                yield {
+                    "event": "meta",
+                    "mode": mode_out,
+                    "sources": [],
+                }
+                video_row = None
+                if ctx.get("video_id"):
+                    with get_db_connection() as conn:
+                        vrow = conn.execute(
+                            """
+                            SELECT id, title, description, duration, storage_path, video_url, transcript_json
+                            FROM videos
+                            WHERE id = %s AND user_id = %s
+                            """,
+                            (ctx["video_id"], ctx["user_id"]),
+                        ).fetchone()
+                    if vrow:
+                        video_row = dict(vrow)
+
+                answer_text, assistant_meta = generate_interactive_chat_widget(
+                    kind=activity_req["kind"],
+                    topic=activity_req.get("topic") or "",
+                    video_row=video_row,
+                    references=references,
+                    history=ctx["history"],
                 )
                 _save_chat_turn(
                     user_id=ctx["user_id"],
@@ -860,6 +981,7 @@ def ask_question_stream(
             EmbeddingError,
             RAGGenerationError,
             NotesGenerationError,
+            InteractiveWidgetError,
         ) as exc:
             yield {"event": "error", "detail": str(exc)}
         except Exception as exc:

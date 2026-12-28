@@ -15,6 +15,7 @@ import {
 import EmptyState from '../../components/EmptyState/EmptyState'
 import StudyNotesPanel from '../../components/StudyNotesPanel/StudyNotesPanel'
 import ChatMessageRenderer from '../../components/ChatMessageRenderer/ChatMessageRenderer'
+import ChatInteractiveWidget from '../../components/ChatInteractiveWidget/ChatInteractiveWidget'
 import { IconChat, IconSend, IconClock, IconVideo, IconTranscript } from '../../components/Icons/Icons'
 import './ChatPage.css'
 
@@ -282,8 +283,10 @@ export default function ChatPage() {
     }
   }
 
-  const sendMessage = async () => {
-    const trimmed = message.trim()
+  const sendMessage = async (overrideQuestion = null) => {
+    const trimmed = (
+      typeof overrideQuestion === 'string' ? overrideQuestion : message
+    ).trim()
     if (!trimmed || !canAsk || isAsking) return
 
     setErrorMessage('')
@@ -317,7 +320,9 @@ export default function ChatPage() {
     }
 
     setMessages((prev) => [...prev, userMsg, initialAssistantMsg])
-    setMessage('')
+    if (typeof overrideQuestion !== 'string') {
+      setMessage('')
+    }
     setIsAsking(true)
 
     const payload =
@@ -569,13 +574,23 @@ export default function ChatPage() {
                       item.isStreaming && !item.content ? (
                         <p>Generating response...</p>
                       ) : (
-                        <ChatMessageRenderer
-                          content={item.content}
-                          isStreaming={Boolean(item.isStreaming)}
-                          onJumpToTimestamp={
-                            item.mode === 'video' ? handleJumpToTimestamp : null
-                          }
-                        />
+                        <>
+                          <ChatMessageRenderer
+                            content={item.content}
+                            isStreaming={Boolean(item.isStreaming)}
+                            onJumpToTimestamp={
+                              item.mode === 'video' ? handleJumpToTimestamp : null
+                            }
+                          />
+                          {!item.isStreaming && item.metadata?.interactive_widget && (
+                            <ChatInteractiveWidget
+                              widget={item.metadata.interactive_widget}
+                              onJumpToTimestamp={handleJumpToTimestamp}
+                              onTriggerPrompt={(promptTxt) => sendMessage(promptTxt)}
+                              onPostResult={(summaryTxt) => sendMessage(summaryTxt)}
+                            />
+                          )}
+                        </>
                       )
                     ) : (
                       <p>{item.content}</p>
@@ -611,7 +626,8 @@ export default function ChatPage() {
                     {item.role === 'assistant' &&
                       !item.isStreaming &&
                       item.content &&
-                      !item.metadata?.topic_pdf?.topic && (
+                      !item.metadata?.topic_pdf?.topic &&
+                      !item.metadata?.interactive_widget && (
                         <div className="bubble-action-footer">
                           <button
                             type="button"
@@ -753,6 +769,52 @@ export default function ChatPage() {
               </button>
             </div>
           )}
+
+          <div className="chat-quickplay-bar" aria-label="Interactive study games and tools">
+            <span className="quickplay-label">Play &amp; Practice:</span>
+            <button
+              type="button"
+              className="quickplay-pill"
+              disabled={!canAsk || isAsking}
+              onClick={() => sendMessage('Ask me interactive MCQ questions related to this video')}
+            >
+              MCQ Quiz
+            </button>
+            <button
+              type="button"
+              className="quickplay-pill"
+              disabled={!canAsk || isAsking}
+              onClick={() => sendMessage('Create interactive flashcards for revision')}
+            >
+              Flashcards
+            </button>
+            <button
+              type="button"
+              className="quickplay-pill"
+              disabled={!canAsk || isAsking}
+              onClick={() => sendMessage('Play Match Game from this topic')}
+            >
+              Match Game
+            </button>
+            <button
+              type="button"
+              className="quickplay-pill"
+              disabled={!canAsk || isAsking}
+              onClick={() => sendMessage('Play True or False game from this topic')}
+            >
+              True / False Game
+            </button>
+            {selectedVideoId && (
+              <button
+                type="button"
+                className="quickplay-pill"
+                disabled={!canAsk || isAsking}
+                onClick={() => sendMessage('Extract visual slides from this video')}
+              >
+                Extract Slides
+              </button>
+            )}
+          </div>
 
           <form className="chat-input-bar" onSubmit={handleSubmit}>
             <input
