@@ -7,11 +7,15 @@ import MyVideosPage from './pages/MyVideosPage/MyVideosPage'
 import ChatPage from './pages/ChatPage/ChatPage'
 import TranscriptPage from './pages/TranscriptPage/TranscriptPage'
 import SettingsPage from './pages/SettingsPage/SettingsPage'
+import LoginPage from './pages/AuthPages/LoginPage'
+import SignupPage from './pages/AuthPages/SignupPage'
 
 function App() {
   return (
     <Routes>
       <Route path="/" element={<HomePage />} />
+      <Route path="/login" element={<LoginPage />} />
+      <Route path="/signup" element={<SignupPage />} />
       <Route
         path="/dashboard"
         element={

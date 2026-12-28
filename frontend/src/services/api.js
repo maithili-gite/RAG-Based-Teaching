@@ -14,7 +14,14 @@ export const getVideoStreamUrl = (videoId) =>
   `${API_BASE_URL}/api/videos/${videoId}/stream`
 
 export const checkBackendHealth = async () => {
+  const startedAt = performance.now()
   const response = await apiClient.get('/api/health')
+  const latencyMs = Math.round(performance.now() - startedAt)
+  return { ...response.data, latencyMs }
+}
+
+export const getChatStats = async () => {
+  const response = await apiClient.get('/api/chat/stats')
   return response.data
 }
 
@@ -28,8 +35,9 @@ export const getVideoById = async (videoId) => {
   return response.data
 }
 
-export const uploadVideo = async (formData, onUploadProgress) => {
+export const uploadVideo = async (formData, onUploadProgress, autoProcess = true) => {
   const response = await apiClient.post('/api/videos/upload', formData, {
+    params: { auto_process: autoProcess },
     headers: {
       'Content-Type': 'multipart/form-data',
     },

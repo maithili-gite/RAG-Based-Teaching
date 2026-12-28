@@ -5,6 +5,7 @@ import {
   retryVideoProcessing,
 } from '../../services/api'
 import VideoCard from '../../components/VideoCard/VideoCard'
+import VideoPreviewModal from '../../components/VideoPreviewModal/VideoPreviewModal'
 import EmptyState from '../../components/EmptyState/EmptyState'
 import { IconVideo } from '../../components/Icons/Icons'
 import './MyVideosPage.css'
@@ -28,6 +29,7 @@ export default function MyVideosPage() {
   const [error, setError] = useState('')
   const [retryingId, setRetryingId] = useState(null)
   const [deletingId, setDeletingId] = useState(null)
+  const [previewVideo, setPreviewVideo] = useState(null)
   const [actionError, setActionError] = useState('')
 
   const fetchVideos = useCallback(async () => {
@@ -36,7 +38,7 @@ export default function MyVideosPage() {
       setVideos(data.videos || [])
       setError('')
     } catch {
-      setError('Unable to load videos. Ensure the FastAPI backend is running on port 8000.')
+      setError('Unable to load videos. Ensure the FastAPI backend is reachable.')
     } finally {
       setIsLoading(false)
     }
@@ -48,7 +50,7 @@ export default function MyVideosPage() {
 
   useEffect(() => {
     const hasActiveJob = videos.some((v) =>
-      ACTIVE_STATUSES.has(v.processing_status)
+      ACTIVE_STATUSES.has(v.processing_status),
     )
     if (!hasActiveJob) return
 
@@ -66,7 +68,7 @@ export default function MyVideosPage() {
       const result = await retryVideoProcessing(videoId)
       if (result.video) {
         setVideos((prev) =>
-          prev.map((v) => (v.id === videoId ? result.video : v))
+          prev.map((v) => (v.id === videoId ? result.video : v)),
         )
       }
     } catch (err) {
@@ -97,7 +99,7 @@ export default function MyVideosPage() {
       <div className="page-header">
         <h1 className="page-title">My Videos</h1>
         <p className="page-subtitle">
-          Monitor automatic video processing status, view transcripts, delete videos, or ask AI questions once Completed.
+          Preview uploaded lectures anytime, monitor real-time processing stages, view transcripts, or open AI Chat once Completed.
         </p>
       </div>
 
@@ -128,7 +130,9 @@ export default function MyVideosPage() {
           <EmptyState
             icon={IconVideo}
             title="No videos available"
-            description="Use the Upload Video page from the navigation menu to upload your first lecture recording."
+            description="Use Upload Lecture in the sidebar to upload and preview your first lecture recording."
+            actionLabel="Upload Lecture"
+            actionTo="/upload"
           />
         </div>
       ) : (
@@ -137,6 +141,7 @@ export default function MyVideosPage() {
             <VideoCard
               key={video.id}
               video={video}
+              onPreview={setPreviewVideo}
               onRetry={handleRetryVideo}
               onDelete={handleDeleteVideo}
               isRetrying={retryingId === video.id}
@@ -145,6 +150,11 @@ export default function MyVideosPage() {
           ))}
         </div>
       )}
+
+      <VideoPreviewModal
+        video={previewVideo}
+        onClose={() => setPreviewVideo(null)}
+      />
     </div>
   )
 }

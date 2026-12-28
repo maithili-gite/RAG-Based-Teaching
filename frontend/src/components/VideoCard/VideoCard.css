@@ -1,33 +1,87 @@
 .video-card {
-  padding: 1.35rem;
   display: flex;
   flex-direction: column;
-  gap: 0.9rem;
+  overflow: hidden;
+}
+
+.video-card-preview {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: linear-gradient(135deg, #0D1B2A 0%, #1B263B 100%);
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.video-card-preview-media {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.video-card-preview-overlay {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to top, rgba(13, 27, 42, 0.72) 0%, rgba(13, 27, 42, 0.15) 60%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.9;
+  transition: opacity 0.2s ease, background 0.2s ease;
+}
+
+.video-card-preview:hover .video-card-preview-overlay {
+  background: rgba(13, 27, 42, 0.45);
+}
+
+.video-preview-play-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.42rem 0.85rem;
+  border-radius: 999px;
+  background-color: rgba(13, 27, 42, 0.85);
+  color: var(--color-cyan);
+  border: 1px solid rgba(0, 224, 255, 0.45);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.video-duration-pill {
+  position: absolute;
+  right: 0.6rem;
+  bottom: 0.6rem;
+  padding: 0.18rem 0.5rem;
+  border-radius: 6px;
+  background-color: rgba(13, 27, 42, 0.88);
+  color: var(--color-white);
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.video-card-body {
+  padding: 1.15rem 1.25rem 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  flex: 1;
 }
 
 .video-card-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-}
-
-.video-card-thumb {
-  width: 42px;
-  height: 42px;
-  border-radius: 10px;
-  background-color: var(--color-bg-light);
-  color: var(--color-navy-secondary);
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  gap: 0.5rem;
 }
 
 .video-status-badge {
-  font-size: 0.78rem;
+  font-size: 0.74rem;
   font-weight: 600;
-  padding: 0.25rem 0.65rem;
+  padding: 0.2rem 0.6rem;
   border-radius: 999px;
   text-transform: capitalize;
+  white-space: nowrap;
 }
 
 .video-status-badge.status-final-completed,
@@ -48,15 +102,6 @@
   color: #B45309;
 }
 
-.video-card-error {
-  margin: 0;
-  font-size: 0.82rem;
-  color: #B91C1C;
-  background-color: rgba(239, 68, 68, 0.08);
-  padding: 0.5rem 0.65rem;
-  border-radius: 6px;
-}
-
 .video-status-badge.status-failed {
   background-color: rgba(239, 68, 68, 0.12);
   color: #B91C1C;
@@ -67,42 +112,100 @@
   color: var(--color-navy-dark);
 }
 
-.video-extract-btn {
-  flex-basis: 100%;
-}
-
 .video-card-title {
   margin: 0;
-  font-size: 1.05rem;
+  font-size: 1.02rem;
   font-weight: 600;
   color: var(--color-navy-dark);
+  line-height: 1.35;
 }
 
 .video-card-meta {
   display: flex;
   align-items: center;
-  gap: 0.45rem;
-  font-size: 0.85rem;
+  gap: 0.35rem;
+  font-size: 0.8rem;
   color: var(--color-text-secondary);
+}
+
+.video-stepper {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 0.25rem;
+  padding: 0.5rem 0.6rem;
+  border-radius: var(--radius-sm);
+  background-color: var(--color-bg-light);
+  border: 1px solid var(--color-border);
+}
+
+.stepper-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.2rem;
+  color: var(--color-text-muted);
+}
+
+.stepper-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: var(--color-border);
+}
+
+.stepper-item.done .stepper-dot {
+  background-color: var(--color-success);
+}
+
+.stepper-item.done .stepper-label {
+  color: #047857;
+  font-weight: 600;
+}
+
+.stepper-item.active .stepper-dot {
+  background-color: var(--color-warning);
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.2);
+}
+
+.stepper-item.active .stepper-label {
+  color: #B45309;
+  font-weight: 600;
+}
+
+.stepper-label {
+  font-size: 0.68rem;
+  line-height: 1.1;
+}
+
+.video-card-error {
+  margin: 0;
+  font-size: 0.82rem;
+  color: #B91C1C;
+  background-color: rgba(239, 68, 68, 0.08);
+  padding: 0.5rem 0.65rem;
+  border-radius: 6px;
+}
+
+.video-extract-btn {
+  flex-basis: 100%;
 }
 
 .video-card-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.6rem;
+  gap: 0.5rem;
   margin-top: auto;
-  padding-top: 0.4rem;
+  padding-top: 0.25rem;
 }
 
 .video-card-actions .btn {
   flex: 1;
-  min-width: 130px;
-  padding: 0.55rem 0.85rem;
-  font-size: 0.85rem;
+  min-width: 118px;
+  padding: 0.48rem 0.75rem;
+  font-size: 0.82rem;
 }
 
 .video-delete-btn {
-  flex-basis: 100%;
   background-color: var(--color-white);
   color: #B91C1C;
   border-color: rgba(239, 68, 68, 0.35);

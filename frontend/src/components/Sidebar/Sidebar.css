@@ -16,7 +16,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 1.25rem 1.25rem 1rem;
+  padding: 1.15rem 1.2rem 1rem;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
@@ -35,7 +35,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid rgba(0, 224, 255, 0.25);
+  border: 1px solid rgba(0, 224, 255, 0.28);
 }
 
 .sidebar-brand-text {
@@ -50,7 +50,7 @@
 }
 
 .brand-subtitle {
-  font-size: 0.75rem;
+  font-size: 0.74rem;
   color: var(--color-cyan);
   font-weight: 500;
 }
@@ -69,7 +69,7 @@
   padding: 1rem 0.85rem;
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
+  gap: 0.3rem;
   overflow-y: auto;
 }
 
@@ -77,10 +77,10 @@
   display: flex;
   align-items: center;
   gap: 0.75rem;
-  padding: 0.7rem 0.9rem;
+  padding: 0.68rem 0.9rem;
   border-radius: var(--radius-sm);
-  color: rgba(255, 255, 255, 0.75);
-  font-size: 0.925rem;
+  color: #94A3B8;
+  font-size: 0.9rem;
   font-weight: 500;
   transition: all 0.2s ease;
 }
@@ -91,36 +91,20 @@
 }
 
 .sidebar-link.active {
-  background-color: var(--color-navy-secondary);
+  background-color: var(--color-cyan-soft);
   color: var(--color-cyan);
   box-shadow: inset 3px 0 0 var(--color-cyan);
 }
 
 .sidebar-footer {
-  padding: 1rem 1.25rem;
+  padding: 1rem 1rem 1.15rem;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-.sidebar-status-box {
-  background-color: var(--color-navy-secondary);
-  border-radius: var(--radius-sm);
-  padding: 0.75rem 0.9rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
-}
-
-.status-label {
-  font-size: 0.72rem;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: rgba(255, 255, 255, 0.55);
-}
-
-.status-value {
-  font-size: 0.85rem;
-  font-weight: 600;
-  color: var(--color-cyan);
+.sidebar-upload-cta {
+  width: 100%;
+  justify-content: center;
+  font-weight: 700;
 }
 
 .sidebar-backdrop {

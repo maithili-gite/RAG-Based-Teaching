@@ -15,10 +15,10 @@ import './Sidebar.css'
 const navItems = [
   { to: '/', label: 'Home', icon: IconHome },
   { to: '/dashboard', label: 'Dashboard', icon: IconDashboard },
-  { to: '/upload', label: 'Upload Video', icon: IconUpload },
+  { to: '/upload', label: 'Upload Lecture', icon: IconUpload },
   { to: '/videos', label: 'My Videos', icon: IconVideo },
   { to: '/chat', label: 'AI Chat', icon: IconChat },
-  { to: '/transcript', label: 'Transcript', icon: IconTranscript },
+  { to: '/transcript', label: 'Transcripts', icon: IconTranscript },
   { to: '/settings', label: 'Settings', icon: IconSettings },
 ]
 
@@ -33,8 +33,8 @@ export default function Sidebar({ isOpen, onClose }) {
               <IconSparkles size={20} />
             </span>
             <div className="sidebar-brand-text">
-              <span className="brand-title">RAG Teaching</span>
-              <span className="brand-subtitle">AI Assistant</span>
+              <span className="brand-title">LectureAI</span>
+              <span className="brand-subtitle">RAG Companion</span>
             </div>
           </Link>
           <button
@@ -68,10 +68,14 @@ export default function Sidebar({ isOpen, onClose }) {
         </nav>
 
         <div className="sidebar-footer">
-          <div className="sidebar-status-box">
-            <span className="status-label">Workspace</span>
-            <span className="status-value">Frontend Ready</span>
-          </div>
+          <Link
+            to="/upload"
+            className="btn btn-primary sidebar-upload-cta"
+            onClick={onClose}
+          >
+            <IconUpload size={17} />
+            <span>Upload Lecture</span>
+          </Link>
         </div>
       </aside>
     </>

@@ -6,6 +6,7 @@
   --color-cyan-soft: rgba(0, 224, 255, 0.12);
   --color-white: #FFFFFF;
   --color-bg-light: #F4F7FB;
+  --color-surface-low: #F1F4F8;
 
   --color-text-primary: #0D1B2A;
   --color-text-secondary: #475569;
@@ -15,8 +16,8 @@
   --color-warning: #F59E0B;
   --color-danger: #EF4444;
 
-  --shadow-sm: 0 1px 3px rgba(13, 27, 42, 0.06);
-  --shadow-md: 0 4px 16px rgba(13, 27, 42, 0.08);
+  --shadow-sm: 0 1px 3px rgba(13, 27, 42, 0.04);
+  --shadow-md: 0 4px 16px -2px rgba(13, 27, 42, 0.06);
   --shadow-lg: 0 10px 30px rgba(13, 27, 42, 0.12);
 
   --radius-sm: 8px;
@@ -51,7 +52,8 @@ a {
 
 button,
 input,
-textarea {
+textarea,
+select {
   font-family: inherit;
 }
 
@@ -60,13 +62,14 @@ textarea {
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
-  padding: 0.65rem 1.25rem;
+  padding: 0.625rem 1.15rem;
   border-radius: var(--radius-sm);
-  font-size: 0.925rem;
+  font-size: 0.875rem;
   font-weight: 600;
   border: 1px solid transparent;
   cursor: pointer;
   transition: all 0.2s ease;
+  white-space: nowrap;
 }
 
 .btn-primary {
@@ -74,8 +77,17 @@ textarea {
   color: var(--color-navy-dark);
 }
 
-.btn-primary:hover {
+.btn-primary:hover:not(:disabled) {
   background-color: var(--color-cyan-hover);
+}
+
+.btn-dark {
+  background-color: var(--color-navy-dark);
+  color: var(--color-white);
+}
+
+.btn-dark:hover:not(:disabled) {
+  background-color: var(--color-navy-secondary);
 }
 
 .btn-secondary {
@@ -83,7 +95,7 @@ textarea {
   color: var(--color-white);
 }
 
-.btn-secondary:hover {
+.btn-secondary:hover:not(:disabled) {
   background-color: var(--color-navy-dark);
 }
 
@@ -93,7 +105,7 @@ textarea {
   border-color: var(--color-border);
 }
 
-.btn-outline:hover {
+.btn-outline:hover:not(:disabled) {
   border-color: var(--color-navy-secondary);
   background-color: var(--color-bg-light);
 }
@@ -104,19 +116,20 @@ textarea {
 }
 
 .page-header {
-  margin-bottom: 1.75rem;
+  margin-bottom: 1.5rem;
 }
 
 .page-title {
-  margin: 0 0 0.35rem;
-  font-size: 1.75rem;
+  margin: 0 0 0.3rem;
+  font-size: 1.65rem;
   font-weight: 700;
+  letter-spacing: -0.02em;
   color: var(--color-navy-dark);
 }
 
 .page-subtitle {
   margin: 0;
-  font-size: 0.95rem;
+  font-size: 0.925rem;
   color: var(--color-text-secondary);
 }
 
@@ -124,5 +137,5 @@ textarea {
   background-color: var(--color-white);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow-md);
 }

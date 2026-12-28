@@ -1,6 +1,12 @@
 import './StatCard.css'
 
-export default function StatCard({ title, value, icon: IconComponent, accent = 'cyan' }) {
+export default function StatCard({
+  title,
+  value,
+  sublabel,
+  icon: IconComponent,
+  accent = 'cyan',
+}) {
   return (
     <div className="card stat-card">
       <div className="stat-card-header">
@@ -12,6 +18,7 @@ export default function StatCard({ title, value, icon: IconComponent, accent = '
         )}
       </div>
       <div className="stat-card-value">{value}</div>
+      {sublabel && <div className="stat-card-sublabel">{sublabel}</div>}
     </div>
   )
 }

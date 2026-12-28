@@ -1,22 +1,39 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { uploadVideo } from '../../services/api'
-import { IconUpload, IconVideo } from '../../components/Icons/Icons'
+import { IconClock, IconSparkles, IconUpload, IconVideo } from '../../components/Icons/Icons'
 import './UploadPage.css'
 
 const SUPPORTED_FORMATS = ['MP4', 'AVI', 'MOV', 'MKV']
 const ALLOWED_EXTENSIONS = ['.mp4', '.avi', '.mov', '.mkv']
 
+function formatDuration(seconds) {
+  if (seconds == null || Number.isNaN(seconds)) return null
+  const total = Math.max(0, Math.floor(seconds))
+  const mins = Math.floor(total / 60)
+  const secs = total % 60
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+}
+
 export default function UploadPage() {
   const fileInputRef = useRef(null)
   const navigate = useNavigate()
   const [selectedFile, setSelectedFile] = useState(null)
+  const [previewUrl, setPreviewUrl] = useState('')
+  const [videoDuration, setVideoDuration] = useState(null)
   const [isDragging, setIsDragging] = useState(false)
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
+  const [autoProcess, setAutoProcess] = useState(true)
   const [isUploading, setIsUploading] = useState(false)
   const [uploadProgress, setUploadProgress] = useState(0)
   const [errorMessage, setErrorMessage] = useState('')
+
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl)
+    }
+  }, [previewUrl])
 
   const handleFileSelect = (file) => {
     if (!file) return
@@ -25,13 +42,20 @@ export default function UploadPage() {
 
     if (!ALLOWED_EXTENSIONS.includes(ext)) {
       setErrorMessage(
-        `Unsupported file format "${ext || 'unknown'}". Allowed formats: MP4, AVI, MOV, MKV.`
+        `Unsupported file format "${ext || 'unknown'}". Allowed formats: MP4, AVI, MOV, MKV.`,
       )
       setSelectedFile(null)
+      setPreviewUrl('')
+      setVideoDuration(null)
       return
     }
 
+    if (previewUrl) URL.revokeObjectURL(previewUrl)
+    const nextUrl = URL.createObjectURL(file)
     setSelectedFile(file)
+    setPreviewUrl(nextUrl)
+    setVideoDuration(null)
+
     if (!title.trim()) {
       const nameWithoutExt = file.name.replace(/\.[^/.]+$/, '')
       setTitle(nameWithoutExt)
@@ -84,31 +108,37 @@ export default function UploadPage() {
     setErrorMessage('')
 
     try {
-      await uploadVideo(formData, (progressEvent) => {
-        if (progressEvent.total) {
-          const percent = Math.round(
-            (progressEvent.loaded * 100) / progressEvent.total
-          )
-          setUploadProgress(percent)
-        }
-      })
+      await uploadVideo(
+        formData,
+        (progressEvent) => {
+          if (progressEvent.total) {
+            const percent = Math.round(
+              (progressEvent.loaded * 100) / progressEvent.total,
+            )
+            setUploadProgress(percent)
+          }
+        },
+        autoProcess,
+      )
       navigate('/videos')
     } catch (err) {
       const detail =
         err.response?.data?.detail ||
-        'Failed to upload video. Make sure the FastAPI backend is running on port 8000.'
+        'Failed to upload video. Make sure the FastAPI backend is reachable.'
       setErrorMessage(detail)
     } finally {
       setIsUploading(false)
     }
   }
 
+  const durationText = formatDuration(videoDuration)
+
   return (
     <div className="upload-page">
       <div className="page-header">
-        <h1 className="page-title">Upload Video</h1>
+        <h1 className="page-title">Ingest New Lecture</h1>
         <p className="page-subtitle">
-          Add a new lecture recording to your RAG-Based AI Teaching Assistant workspace.
+          Upload and preview your lecture recording, then index transcripts and embeddings in the cloud.
         </p>
       </div>
 
@@ -130,7 +160,7 @@ export default function UploadPage() {
             />
 
             <div className="dropzone-icon">
-              <IconUpload size={28} />
+              <IconUpload size={26} />
             </div>
 
             {selectedFile ? (
@@ -138,13 +168,16 @@ export default function UploadPage() {
                 <IconVideo size={18} />
                 <span className="selected-file-name">{selectedFile.name}</span>
                 <span className="selected-file-size">
-                  ({(selectedFile.size / (1024 * 1024)).toFixed(2)} MB)
+                  ({(selectedFile.size / (1024 * 1024)).toFixed(2)} MB
+                  {durationText ? ` • ${durationText}` : ''})
                 </span>
               </div>
             ) : (
               <>
-                <p className="dropzone-title">Drag and drop your video file here</p>
-                <p className="dropzone-subtitle">or browse from your computer</p>
+                <p className="dropzone-title">Drag and drop your lecture video here</p>
+                <p className="dropzone-subtitle">
+                  Supports .mp4, .mov, .avi, or .mkv files up to 500 MB
+                </p>
               </>
             )}
 
@@ -154,16 +187,44 @@ export default function UploadPage() {
               onClick={handleBrowseClick}
               disabled={isUploading}
             >
-              Browse Files
+              {selectedFile ? 'Change Video File' : 'Browse Files'}
             </button>
           </div>
 
+          {previewUrl && (
+            <div className="upload-preview-card">
+              <div className="upload-preview-header">
+                <span className="upload-preview-title">
+                  <IconVideo size={15} />
+                  <span>Video Preview</span>
+                </span>
+                {durationText && (
+                  <span className="upload-preview-duration">
+                    <IconClock size={13} />
+                    <span>{durationText}</span>
+                  </span>
+                )}
+              </div>
+              <video
+                src={previewUrl}
+                controls
+                playsInline
+                preload="metadata"
+                className="upload-preview-player"
+                onLoadedMetadata={(e) => {
+                  const dur = e.currentTarget.duration
+                  if (Number.isFinite(dur)) setVideoDuration(dur)
+                }}
+              />
+            </div>
+          )}
+
           <div className="form-group">
-            <label htmlFor="video-title">Video Title</label>
+            <label htmlFor="video-title">Lecture Title</label>
             <input
               id="video-title"
               type="text"
-              placeholder="e.g., Lecture 01 - Introduction to Neural Networks"
+              placeholder="e.g., Lecture 04: Linear Regression & Gradient Descent"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               disabled={isUploading}
@@ -174,7 +235,7 @@ export default function UploadPage() {
             <label htmlFor="video-description">Description</label>
             <textarea
               id="video-description"
-              rows={4}
+              rows={3}
               placeholder="Provide a brief overview of topics covered in this lecture..."
               value={description}
               onChange={(e) => setDescription(e.target.value)}
@@ -182,10 +243,28 @@ export default function UploadPage() {
             />
           </div>
 
+          <label className="upload-toggle-card">
+            <div className="upload-toggle-info">
+              <IconSparkles size={18} />
+              <div>
+                <strong>Auto-process immediately after upload</strong>
+                <span>
+                  Extracts 16 kHz MP3, transcribes with Groq Whisper, chunks &amp; indexes in Supabase pgvector
+                </span>
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={autoProcess}
+              onChange={(e) => setAutoProcess(e.target.checked)}
+              disabled={isUploading}
+            />
+          </label>
+
           {isUploading && (
             <div className="upload-progress-wrapper" aria-live="polite">
               <div className="upload-progress-header">
-                <span>Uploading video...</span>
+                <span>Uploading lecture to cloud storage...</span>
                 <span>{uploadProgress}%</span>
               </div>
               <div className="upload-progress-track">
@@ -206,11 +285,17 @@ export default function UploadPage() {
           <div className="form-actions">
             <button
               type="submit"
-              className="btn btn-primary"
+              className="btn btn-dark upload-submit-btn"
               disabled={isUploading}
             >
-              <IconUpload size={18} />
-              <span>{isUploading ? `Uploading (${uploadProgress}%)` : 'Upload Video'}</span>
+              <IconSparkles size={17} />
+              <span>
+                {isUploading
+                  ? `Uploading (${uploadProgress}%)...`
+                  : autoProcess
+                    ? 'Start Processing'
+                    : 'Upload Video'}
+              </span>
             </button>
           </div>
         </form>
@@ -218,8 +303,7 @@ export default function UploadPage() {
         <aside className="card upload-info-card">
           <h2>Supported Formats</h2>
           <p>
-            Ensure your lecture recording is in one of the supported video
-            containers below:
+            Ensure your lecture recording is in one of the supported containers below:
           </p>
           <div className="format-tags">
             {SUPPORTED_FORMATS.map((fmt) => (
@@ -230,11 +314,11 @@ export default function UploadPage() {
           </div>
 
           <div className="upload-tips">
-            <h3>Preparation Tips</h3>
+            <h3>Cloud Pipeline Tips</h3>
             <ul>
-              <li>Clear audio improves transcription and retrieval accuracy.</li>
-              <li>Use descriptive titles so lectures are easy to identify.</li>
-              <li>Maximum file size per upload is 500 MB.</li>
+              <li>Preview your video locally above before uploading.</li>
+              <li>Audio is compressed to 32 kbps MP3 so long lectures stay under Groq&apos;s 25 MB limit.</li>
+              <li>Once transcribed, generate PDF study notes with slide keyframes and concept flowcharts.</li>
             </ul>
           </div>
         </aside>

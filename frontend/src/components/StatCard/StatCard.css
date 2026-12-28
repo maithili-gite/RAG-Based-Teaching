@@ -2,7 +2,7 @@
   padding: 1.25rem 1.35rem;
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  gap: 0.5rem;
 }
 
 .stat-card-header {
@@ -42,4 +42,10 @@
   font-weight: 700;
   color: var(--color-navy-dark);
   line-height: 1.1;
+}
+
+.stat-card-sublabel {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #006877;
 }

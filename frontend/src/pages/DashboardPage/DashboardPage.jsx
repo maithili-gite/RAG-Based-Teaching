@@ -1,31 +1,41 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { deleteVideo, getVideos } from '../../services/api'
+import { deleteVideo, getChatStats, getVideos } from '../../services/api'
 import StatCard from '../../components/StatCard/StatCard'
 import EmptyState from '../../components/EmptyState/EmptyState'
 import VideoCard from '../../components/VideoCard/VideoCard'
+import VideoPreviewModal from '../../components/VideoPreviewModal/VideoPreviewModal'
 import {
   IconVideo,
   IconCheckCircle,
-  IconClock,
+  IconChat,
 } from '../../components/Icons/Icons'
 import './DashboardPage.css'
 
 export default function DashboardPage() {
   const [videos, setVideos] = useState([])
+  const [totalQuestions, setTotalQuestions] = useState(0)
   const [deletingId, setDeletingId] = useState(null)
+  const [previewVideo, setPreviewVideo] = useState(null)
   const [actionError, setActionError] = useState('')
 
   useEffect(() => {
     let active = true
     const loadDashboard = async () => {
       try {
-        const videoData = await getVideos()
-        if (active) {
-          setVideos(videoData.videos || [])
+        const [videoData, chatStats] = await Promise.allSettled([
+          getVideos(),
+          getChatStats(),
+        ])
+        if (!active) return
+        if (videoData.status === 'fulfilled') {
+          setVideos(videoData.value.videos || [])
+        }
+        if (chatStats.status === 'fulfilled') {
+          setTotalQuestions(chatStats.value.total_questions || 0)
         }
       } catch {
-        // Leave empty state if backend is offline
+        // Keep empty state if backend is offline
       }
     }
     loadDashboard()
@@ -48,53 +58,51 @@ export default function DashboardPage() {
     }
   }
 
-  const stats = {
-    totalVideos: videos.length,
-    processedVideos: videos.filter(
-      (v) => v.processing_status === 'Completed'
-    ).length,
-    processingVideos: videos.filter(
-      (v) =>
-        v.processing_status === 'Uploaded' ||
-        v.processing_status === 'Extracting audio' ||
-        v.processing_status === 'Audio extracted' ||
-        v.processing_status === 'Transcribing' ||
-        v.processing_status === 'Transcription Completed' ||
-        v.processing_status === 'Preprocessing' ||
-        v.processing_status === 'Chunking completed' ||
-        v.processing_status === 'Generating embeddings' ||
-        v.processing_status === 'Embeddings generated' ||
-        v.processing_status === 'Indexing'
-    ).length,
-  }
+  const totalVideos = videos.length
+  const processedVideos = videos.filter(
+    (v) => v.processing_status === 'Completed',
+  ).length
+  const indexedPct =
+    totalVideos > 0 ? Math.round((processedVideos / totalVideos) * 100) : 0
   const recentVideos = videos.slice(0, 3)
 
   return (
     <div className="dashboard-page">
-      <div className="page-header">
-        <h1 className="page-title">Dashboard</h1>
-        <p className="page-subtitle">
-          Overview of your uploaded lectures and processing status.
-        </p>
+      <div className="dashboard-top-row">
+        <div className="page-header" style={{ marginBottom: 0 }}>
+          <h1 className="page-title">Welcome back to LectureAI</h1>
+          <p className="page-subtitle">
+            Review your indexed lectures, preview uploaded videos, ask citation-backed
+            questions, and export study notes.
+          </p>
+        </div>
+
+        <Link to="/chat" className="btn btn-outline">
+          <IconChat size={16} />
+          <span>Ask AI Assistant</span>
+        </Link>
       </div>
 
       <section className="stats-grid" aria-label="Key metrics">
         <StatCard
           title="Total Uploaded Videos"
-          value={stats.totalVideos}
+          value={totalVideos}
+          sublabel={totalVideos > 0 ? 'Stored in Supabase Cloud' : 'Ready for upload'}
           icon={IconVideo}
           accent="cyan"
         />
         <StatCard
           title="Processed Videos"
-          value={stats.processedVideos}
+          value={processedVideos}
+          sublabel={`${indexedPct}% RAG indexed`}
           icon={IconCheckCircle}
           accent="navy"
         />
         <StatCard
-          title="Processing Videos"
-          value={stats.processingVideos}
-          icon={IconClock}
+          title="Total Questions Asked"
+          value={totalQuestions}
+          sublabel="Grounded & general Q&A"
+          icon={IconChat}
           accent="cyan"
         />
       </section>
@@ -108,11 +116,11 @@ export default function DashboardPage() {
       <section className="card recent-videos-panel">
         <div className="panel-header">
           <div>
-            <h2>Recent Videos</h2>
-            <p>Your latest uploaded course recordings</p>
+            <h2>Recent Lectures</h2>
+            <p>Preview uploaded recordings or jump straight into AI Chat</p>
           </div>
           <Link to="/videos" className="btn btn-outline">
-            View All Videos
+            View all lectures &rarr;
           </Link>
         </div>
 
@@ -120,7 +128,9 @@ export default function DashboardPage() {
           <EmptyState
             icon={IconVideo}
             title="No videos uploaded yet"
-            description="Select Upload Video in the sidebar to upload your first lecture recording."
+            description="Select Upload Lecture in the sidebar to upload and preview your first lecture recording."
+            actionLabel="Upload Lecture"
+            actionTo="/upload"
           />
         ) : (
           <div className="recent-videos-grid">
@@ -128,6 +138,7 @@ export default function DashboardPage() {
               <VideoCard
                 key={video.id}
                 video={video}
+                onPreview={setPreviewVideo}
                 onDelete={handleDeleteVideo}
                 isDeleting={deletingId === video.id}
               />
@@ -135,6 +146,11 @@ export default function DashboardPage() {
           </div>
         )}
       </section>
+
+      <VideoPreviewModal
+        video={previewVideo}
+        onClose={() => setPreviewVideo(null)}
+      />
     </div>
   )
 }

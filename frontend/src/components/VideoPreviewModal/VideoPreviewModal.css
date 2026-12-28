@@ -1,0 +1,107 @@
+.video-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background-color: rgba(13, 27, 42, 0.72);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.25rem;
+  z-index: 100;
+}
+
+.video-modal-card {
+  width: 100%;
+  max-width: 860px;
+  background-color: var(--color-white);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.video-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem 1.35rem;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.video-modal-header h2 {
+  margin: 0 0 0.25rem;
+  font-size: 1.15rem;
+  color: var(--color-navy-dark);
+}
+
+.video-modal-status {
+  display: inline-block;
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  background-color: var(--color-cyan-soft);
+  color: var(--color-navy-dark);
+}
+
+.video-modal-close {
+  border: 1px solid var(--color-border);
+  background-color: var(--color-white);
+  color: var(--color-navy-dark);
+  border-radius: var(--radius-sm);
+  padding: 0.35rem;
+  cursor: pointer;
+  display: inline-flex;
+}
+
+.video-modal-close:hover {
+  background-color: var(--color-bg-light);
+}
+
+.video-modal-player-wrap {
+  background-color: #070f18;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 280px;
+}
+
+.video-modal-player {
+  width: 100%;
+  max-height: 62vh;
+  display: block;
+}
+
+.video-modal-error {
+  padding: 2rem;
+  text-align: center;
+  color: var(--color-white);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.video-modal-error p {
+  margin: 0;
+  font-size: 0.9rem;
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.video-modal-description {
+  margin: 0;
+  padding: 0.85rem 1.35rem 0;
+  font-size: 0.9rem;
+  color: var(--color-text-secondary);
+}
+
+.video-modal-footer {
+  padding: 1rem 1.35rem;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.65rem;
+}
