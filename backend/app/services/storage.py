@@ -1,5 +1,6 @@
 import logging
 import mimetypes
+import shutil
 from pathlib import Path
 from typing import Optional
 
@@ -11,6 +12,15 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 _supabase_client: Optional[Client] = None
+LOCAL_UPLOADS_DIR = Path(__file__).resolve().parent.parent.parent / "uploads"
+
+
+def get_local_video_path(storage_path: str) -> Optional[Path]:
+    """Resolve `local://...` storage paths on disk (used when files exceed Supabase free 50 MB cap)."""
+    if not storage_path or not storage_path.startswith("local://"):
+        return None
+    rel = storage_path[len("local://") :].lstrip("/")
+    return LOCAL_UPLOADS_DIR / rel
 
 
 class StorageError(RuntimeError):
@@ -50,38 +60,59 @@ def upload_video_to_supabase(
 ) -> tuple[str, str]:
     """
     Upload a video file to Supabase Storage under the user's folder and return
-    (storage_path, video_url).
+    (storage_path, video_url). If a large 1-2 hour lecture exceeds Supabase's
+    free-tier 50 MB single-object cap, stores cleanly in local backend uploads
+    so long local lectures continue processing and streaming without failing.
     """
-    client = get_supabase_client()
-    bucket = settings.supabase_storage_bucket
     ext = Path(original_filename).suffix.lower() or ".mp4"
     owner_prefix = f"{user_id}/" if user_id else ""
-    storage_path = f"{owner_prefix}{video_id}/{video_id}{ext}"
+    rel_path = f"{owner_prefix}{video_id}/{video_id}{ext}"
+
+    client = get_supabase_client()
+    bucket = settings.supabase_storage_bucket
     content_type = _guess_content_type(original_filename)
 
     try:
         with open(local_file_path, "rb") as f:
             client.storage.from_(bucket).upload(
-                path=storage_path,
+                path=rel_path,
                 file=f,
                 file_options={"content-type": content_type, "upsert": "true"},
             )
+        public_url = client.storage.from_(bucket).get_public_url(rel_path)
+        if not public_url:
+            raise StorageError("Supabase Storage did not return a public video URL.")
+        return rel_path, public_url
     except Exception as exc:
+        err_lower = str(exc).lower()
+        is_size_limit = (
+            "exceeded the maximum allowed size" in err_lower
+            or "payload too large" in err_lower
+            or "413" in err_lower
+        )
+        if is_size_limit or (
+            settings.app_env != "production" and local_file_path.stat().st_size > 48 * 1024 * 1024
+        ):
+            dest = LOCAL_UPLOADS_DIR / rel_path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(local_file_path, dest)
+            logger.warning(
+                "Video %s (%d MB) stored locally at %s because Supabase object size limit was reached.",
+                video_id,
+                round(local_file_path.stat().st_size / (1024 * 1024), 1),
+                dest,
+            )
+            return f"local://{rel_path}", f"/api/videos/{video_id}/stream"
         raise StorageError(f"Failed to upload video to Supabase Storage: {exc}") from exc
-
-    public_url = client.storage.from_(bucket).get_public_url(storage_path)
-    if not public_url:
-        raise StorageError("Supabase Storage did not return a public video URL.")
-
-    return storage_path, public_url
 
 
 def get_playable_video_url(storage_path: str, stored_url: str) -> str:
     """
-    Return a playable URL for the lecture video player.
-    Generates a fresh signed URL when possible (works for both private and public buckets),
-    falling back to the stored public URL.
+    Return a playable URL or local path for the lecture video player and FFmpeg.
     """
+    local_path = get_local_video_path(storage_path)
+    if local_path and local_path.exists():
+        return str(local_path)
     if storage_path:
         try:
             client = get_supabase_client()
@@ -127,10 +158,14 @@ def download_video_to_temp(
     destination_path: Path,
 ) -> Path:
     """
-    Stream a video from Supabase Storage to a temporary local path in 1 MB chunks
-    (keeping memory usage minimal on 512 MB free-tier containers).
+    Copy a locally-stored large lecture or stream from Supabase Storage in 1 MB chunks.
     """
     destination_path.parent.mkdir(parents=True, exist_ok=True)
+    local_path = get_local_video_path(storage_path)
+    if local_path and local_path.exists():
+        shutil.copy2(local_path, destination_path)
+        return destination_path
+
     stream_url = get_playable_video_url(storage_path, video_url)
 
     if stream_url:
@@ -163,8 +198,12 @@ def download_video_to_temp(
 
 
 def delete_video_from_supabase(storage_path: str) -> None:
-    """Delete a video object from Supabase Storage."""
+    """Delete a video object from Supabase Storage or local fallback disk."""
     if not storage_path:
+        return
+    local_path = get_local_video_path(storage_path)
+    if local_path:
+        local_path.unlink(missing_ok=True)
         return
     try:
         client = get_supabase_client()

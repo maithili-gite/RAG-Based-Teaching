@@ -10,7 +10,7 @@ logger = logging.getLogger(__name__)
 
 EMBEDDING_MODEL = settings.fastembed_model
 EMBEDDING_DIM = 384
-EMBED_BATCH_SIZE = 32
+EMBED_BATCH_SIZE = 64
 
 _model_lock = threading.Lock()
 _embedding_model: Optional[TextEmbedding] = None

@@ -10,9 +10,11 @@ const ALLOWED_EXTENSIONS = ['.mp4', '.avi', '.mov', '.mkv']
 function formatDuration(seconds) {
   if (seconds == null || Number.isNaN(seconds)) return null
   const total = Math.max(0, Math.floor(seconds))
-  const mins = Math.floor(total / 60)
+  const hrs = Math.floor(total / 3600)
+  const mins = Math.floor((total % 3600) / 60)
   const secs = total % 60
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+  const pad = (n) => String(n).padStart(2, '0')
+  return hrs > 0 ? `${pad(hrs)}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`
 }
 
 export default function UploadPage() {
@@ -176,7 +178,7 @@ export default function UploadPage() {
               <>
                 <p className="dropzone-title">Drag and drop your lecture video here</p>
                 <p className="dropzone-subtitle">
-                  Supports .mp4, .mov, .avi, or .mkv files up to 500 MB
+                  Supports .mp4, .mov, .avi, or .mkv files up to 2 GB (1-2+ hour lectures)
                 </p>
               </>
             )}
@@ -317,7 +319,7 @@ export default function UploadPage() {
             <h3>Cloud Pipeline Tips</h3>
             <ul>
               <li>Preview your video locally above before uploading.</li>
-              <li>Audio is compressed to 32 kbps MP3 so long lectures stay under Groq&apos;s 25 MB limit.</li>
+              <li>Audio is extracted at 24 kbps MP3 and auto-split into parallel 15-minute Groq Whisper chunks for fast 1-2 hour processing.</li>
               <li>Once transcribed, generate PDF study notes with slide keyframes and concept flowcharts.</li>
             </ul>
           </div>

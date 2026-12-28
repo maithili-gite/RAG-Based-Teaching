@@ -52,6 +52,7 @@ from app.services.storage import (
     StorageError,
     delete_video_from_supabase,
     download_video_to_temp,
+    get_local_video_path,
     get_playable_video_url,
     get_playable_video_urls_batch,
     upload_video_to_supabase,
@@ -98,7 +99,7 @@ def _parse_range_header(range_header: Optional[str], file_size: int) -> tuple[in
     return start, end
 
 ALLOWED_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv"}
-MAX_FILE_SIZE_BYTES = 500 * 1024 * 1024  # 500 MB
+MAX_FILE_SIZE_BYTES = 2 * 1024 * 1024 * 1024  # 2 GB for 1-2+ hour lectures
 CHUNK_SIZE = 1024 * 1024  # 1 MB
 
 STATUS_UPLOADED = "Uploaded"
@@ -279,7 +280,7 @@ async def upload_video(
                 if total_size > MAX_FILE_SIZE_BYTES:
                     raise HTTPException(
                         status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                        detail="File size exceeds the maximum allowed limit of 500 MB.",
+                        detail="File size exceeds the maximum allowed limit of 2 GB.",
                     )
                 buffer.write(chunk)
 
@@ -300,8 +301,8 @@ async def upload_video(
     finally:
         await file.close()
 
-    # Convert MPEG-TS / MKV / AVI uploads into web-playable faststart MP4 before storing
-    playable_local = ensure_browser_playable_mp4(temp_video_path)
+    # Fast remux (zero slow re-encode) during HTTP upload so 1-2 hr uploads return promptly
+    playable_local = ensure_browser_playable_mp4(temp_video_path, fast_remux_only=True)
     if playable_local != temp_video_path:
         temp_video_path.unlink(missing_ok=True)
         temp_video_path = playable_local
@@ -1432,6 +1433,11 @@ def stream_video(
 
     if cached_mp4.exists() and cached_mp4.stat().st_size > 0:
         return _serve_local_file_range(cached_mp4)
+
+    local_source = get_local_video_path(storage_path)
+    if local_source and local_source.exists():
+        playable_local = ensure_browser_playable_mp4(local_source, output_path=cached_mp4)
+        return _serve_local_file_range(playable_local)
 
     # Peek at first 16 bytes to verify if remote file is already a valid ISO MP4 (`ftyp`)
     try:

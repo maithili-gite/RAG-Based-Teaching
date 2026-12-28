@@ -98,7 +98,10 @@ def extract_audio_for_whisper(
 
     cmd = [
         ffmpeg_bin,
+        "-nostdin",
         "-y",
+        "-threads",
+        "0",
         "-i",
         str(video_path),
         "-vn",
@@ -107,7 +110,7 @@ def extract_audio_for_whisper(
         "-ar",
         "16000",
         "-b:a",
-        "32k",
+        "24k",
         str(output_mp3_path),
     ]
 
@@ -130,18 +133,81 @@ def extract_audio_for_whisper(
             "FFmpeg completed without producing a valid audio file."
         )
 
-    if output_mp3_path.stat().st_size > GROQ_MAX_AUDIO_BYTES:
-        size_mb = round(output_mp3_path.stat().st_size / (1024 * 1024), 2)
-        output_mp3_path.unlink(missing_ok=True)
-        raise AudioExtractionError(
-            f"Extracted MP3 ({size_mb} MB) exceeds Groq's 25 MB audio limit."
-        )
-
     duration = get_media_duration(output_mp3_path) or get_media_duration(video_path)
     return output_mp3_path, duration
 
 
-def ensure_browser_playable_mp4(source_path: Path, output_path: Optional[Path] = None) -> Path:
+def split_audio_for_groq(
+    audio_path: Path,
+    segment_seconds: int = 900,
+) -> tuple[list[tuple[float, Path]], list[Path]]:
+    """
+    Split long lecture audio (1-2+ hours) into ~15-minute stream-copied MP3 chunks
+    so every chunk stays well under Groq's 25 MB limit and can be transcribed in parallel.
+    Returns (list of (start_offset_seconds, chunk_path), temp_files_to_cleanup).
+    """
+    if not audio_path.exists():
+        raise AudioExtractionError(f"Audio file not found for splitting: {audio_path}")
+
+    total_dur = get_media_duration(audio_path) or 0.0
+    file_bytes = audio_path.stat().st_size
+    if total_dur <= segment_seconds and file_bytes <= GROQ_MAX_AUDIO_BYTES:
+        return [(0.0, audio_path)], []
+
+    ffmpeg_bin = get_ffmpeg_bin()
+    if not ffmpeg_bin:
+        if file_bytes <= GROQ_MAX_AUDIO_BYTES:
+            return [(0.0, audio_path)], []
+        raise AudioExtractionError("FFmpeg is required to split long audio files.")
+
+    chunk_dir = audio_path.parent / f"{audio_path.stem}_chunks"
+    chunk_dir.mkdir(parents=True, exist_ok=True)
+    pattern = chunk_dir / "part_%03d.mp3"
+
+    split_cmd = [
+        ffmpeg_bin,
+        "-nostdin",
+        "-y",
+        "-i",
+        str(audio_path),
+        "-f",
+        "segment",
+        "-segment_time",
+        str(segment_seconds),
+        "-c",
+        "copy",
+        "-reset_timestamps",
+        "1",
+        str(pattern),
+    ]
+    res = subprocess.run(split_cmd, capture_output=True, text=True, check=False)
+    part_files = sorted(chunk_dir.glob("part_*.mp3"))
+
+    if res.returncode != 0 or not part_files:
+        shutil.rmtree(chunk_dir, ignore_errors=True)
+        if file_bytes <= GROQ_MAX_AUDIO_BYTES:
+            return [(0.0, audio_path)], []
+        raise AudioExtractionError("Failed to split long audio into Groq-sized chunks.")
+
+    chunks_with_offsets: list[tuple[float, Path]] = []
+    offset = 0.0
+    for part in part_files:
+        if part.stat().st_size > GROQ_MAX_AUDIO_BYTES:
+            raise AudioExtractionError(
+                f"Audio segment {part.name} exceeded 25 MB; lower audio bitrate."
+            )
+        part_dur = get_media_duration(part) or float(segment_seconds)
+        chunks_with_offsets.append((round(offset, 2), part))
+        offset += part_dur
+
+    return chunks_with_offsets, part_files
+
+
+def ensure_browser_playable_mp4(
+    source_path: Path,
+    output_path: Optional[Path] = None,
+    fast_remux_only: bool = False,
+) -> Path:
     """
     Verify whether `source_path` is a true browser-playable fast-start MP4 (H.264 + AAC).
     If it is an MPEG-TS stream disguised as .mp4, MKV, AVI, or un-faststarted MP4,
@@ -196,6 +262,9 @@ def ensure_browser_playable_mp4(source_path: Path, output_path: Optional[Path] =
         res = subprocess.run(remux_cmd, capture_output=True, text=True, timeout=90, check=False)
         if res.returncode == 0 and target_path.exists() and target_path.stat().st_size > 0:
             return target_path
+
+    if fast_remux_only:
+        return source_path
 
     # Fallback transcode for AVI / HEVC / VP9 / MP3-in-MKV so Chrome/Edge/Safari can stream inline
     transcode_cmd = [
