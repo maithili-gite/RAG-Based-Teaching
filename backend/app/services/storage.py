@@ -97,6 +97,30 @@ def get_playable_video_url(storage_path: str, stored_url: str) -> str:
     return stored_url
 
 
+def get_playable_video_urls_batch(storage_paths: list[str]) -> dict[str, str]:
+    """Batch-generate 1-hour signed URLs for multiple storage paths in one request."""
+    clean_paths = [p for p in storage_paths if p]
+    if not clean_paths:
+        return {}
+    try:
+        client = get_supabase_client()
+        results = client.storage.from_(settings.supabase_storage_bucket).create_signed_urls(
+            clean_paths, 3600
+        )
+        mapping: dict[str, str] = {}
+        if isinstance(results, list):
+            for entry in results:
+                if isinstance(entry, dict):
+                    path = entry.get("path")
+                    url = entry.get("signedURL") or entry.get("signedUrl")
+                    if path and url:
+                        mapping[path] = url
+        return mapping
+    except Exception as exc:
+        logger.debug("Batch signed URL generation failed: %s", exc)
+        return {}
+
+
 def download_video_to_temp(
     storage_path: str,
     video_url: str,

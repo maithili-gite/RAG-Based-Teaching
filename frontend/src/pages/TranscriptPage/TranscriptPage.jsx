@@ -244,7 +244,7 @@ export default function TranscriptPage() {
             <video
               ref={videoRef}
               key={selectedVideoId}
-              src={getVideoStreamUrl(selectedVideoId)}
+              src={getVideoStreamUrl(selectedVideo || selectedVideoId)}
               controls
               playsInline
               preload="metadata"

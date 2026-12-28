@@ -62,11 +62,24 @@
 }
 
 .video-modal-player-wrap {
+  position: relative;
   background-color: #070f18;
   display: flex;
   align-items: center;
   justify-content: center;
   min-height: 280px;
+}
+
+.video-modal-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-cyan);
+  font-size: 0.9rem;
+  font-weight: 600;
+  pointer-events: none;
 }
 
 .video-modal-player {

@@ -3,7 +3,6 @@ import io
 import json
 import logging
 import re
-import shutil
 import subprocess
 import tempfile
 import textwrap
@@ -16,6 +15,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from app.config import settings
 from app.services.storage import get_playable_video_url
+from app.services.video_processor import get_ffmpeg_bin
 
 logger = logging.getLogger(__name__)
 
@@ -316,7 +316,7 @@ def extract_lecture_keyframes(
     byte-range seeking, pairing each screenshot with the spoken transcript caption
     at that exact moment.
     """
-    ffmpeg_bin = shutil.which("ffmpeg")
+    ffmpeg_bin = get_ffmpeg_bin()
     stream_url = get_playable_video_url(storage_path or "", video_url or "")
     if not ffmpeg_bin or not stream_url:
         return []

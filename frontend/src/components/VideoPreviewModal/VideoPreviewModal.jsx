@@ -6,9 +6,11 @@ import './VideoPreviewModal.css'
 
 export default function VideoPreviewModal({ video, onClose }) {
   const [playbackError, setPlaybackError] = useState('')
+  const [isBuffering, setIsBuffering] = useState(true)
 
   useEffect(() => {
     setPlaybackError('')
+    setIsBuffering(true)
     const handleKey = (e) => {
       if (e.key === 'Escape') onClose?.()
     }
@@ -20,6 +22,7 @@ export default function VideoPreviewModal({ video, onClose }) {
 
   const status = video.processing_status || video.status || 'Uploaded'
   const isCompleted = status === 'Completed'
+  const streamSrc = getVideoStreamUrl(video)
   const hasTranscript = [
     'Transcription Completed',
     'Preprocessing',
@@ -59,7 +62,7 @@ export default function VideoPreviewModal({ video, onClose }) {
             <div className="video-modal-error">
               <p>{playbackError}</p>
               <a
-                href={video.video_url || getVideoStreamUrl(video.id)}
+                href={streamSrc}
                 target="_blank"
                 rel="noreferrer"
                 className="btn btn-outline"
@@ -68,20 +71,28 @@ export default function VideoPreviewModal({ video, onClose }) {
               </a>
             </div>
           ) : (
-            <video
-              key={video.id}
-              src={getVideoStreamUrl(video.id)}
-              controls
-              autoPlay
-              playsInline
-              preload="metadata"
-              className="video-modal-player"
-              onError={() =>
-                setPlaybackError(
-                  'Browser could not stream this container directly (e.g., MKV/AVI), or backend is waking up.',
-                )
-              }
-            />
+            <>
+              {isBuffering && (
+                <div className="video-modal-loading">Loading video stream...</div>
+              )}
+              <video
+                key={video.id}
+                src={streamSrc}
+                controls
+                autoPlay
+                playsInline
+                preload="auto"
+                className="video-modal-player"
+                onLoadedData={() => setIsBuffering(false)}
+                onCanPlay={() => setIsBuffering(false)}
+                onError={() => {
+                  setIsBuffering(false)
+                  setPlaybackError(
+                    'Browser could not stream this video directly (unsupported codec like MKV/AVI, or expired stream URL).',
+                  )
+                }}
+              />
+            </>
           )}
         </div>
 

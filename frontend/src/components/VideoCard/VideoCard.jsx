@@ -112,11 +112,17 @@ export default function VideoCard({
         title="Click to preview lecture video"
       >
         <video
-          src={`${getVideoStreamUrl(video.id)}#t=0.5`}
+          src={getVideoStreamUrl(video)}
           preload="metadata"
           muted
           playsInline
           className="video-card-preview-media"
+          onLoadedMetadata={(e) => {
+            const vid = e.currentTarget
+            if (vid.currentTime === 0 && Number.isFinite(vid.duration) && vid.duration > 0.5) {
+              vid.currentTime = 0.5
+            }
+          }}
         />
         <div className="video-card-preview-overlay">
           <span className="video-preview-play-btn">

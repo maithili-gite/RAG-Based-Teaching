@@ -492,8 +492,9 @@ export default function ChatPage() {
               <video
                 ref={videoRef}
                 key={selectedVideoId}
-                src={getVideoStreamUrl(selectedVideoId)}
+                src={getVideoStreamUrl(selectedVideo || selectedVideoId)}
                 controls
+                playsInline
                 preload="metadata"
                 className="lecture-video-player"
               />

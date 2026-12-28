@@ -1,3 +1,4 @@
+import re
 import shutil
 import subprocess
 import tempfile
@@ -5,40 +6,67 @@ from pathlib import Path
 from typing import Optional
 
 GROQ_MAX_AUDIO_BYTES = 25 * 1024 * 1024  # 25 MB Groq Whisper upload limit
+_DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
 
 
 class AudioExtractionError(Exception):
     """Raised when FFmpeg audio extraction fails."""
 
 
-def get_media_duration(file_path: Path) -> Optional[float]:
-    """Return media duration in seconds using ffprobe, or None if unavailable."""
-    ffprobe_bin = shutil.which("ffprobe")
-    if not ffprobe_bin:
+def get_ffmpeg_bin() -> Optional[str]:
+    """Return system `ffmpeg` binary if available, else bundled `imageio-ffmpeg` binary."""
+    system_ffmpeg = shutil.which("ffmpeg")
+    if system_ffmpeg:
+        return system_ffmpeg
+    try:
+        import imageio_ffmpeg
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
         return None
 
-    result = subprocess.run(
-        [
-            ffprobe_bin,
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
-            str(file_path),
-        ],
+
+def get_media_duration(file_path: Path) -> Optional[float]:
+    """Return media duration in seconds using ffprobe, or fallback to ffmpeg -i parsing."""
+    ffprobe_bin = shutil.which("ffprobe")
+    if ffprobe_bin:
+        result = subprocess.run(
+            [
+                ffprobe_bin,
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(file_path),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode == 0:
+            try:
+                return round(float(result.stdout.strip()), 2)
+            except ValueError:
+                pass
+
+    ffmpeg_bin = get_ffmpeg_bin()
+    if not ffmpeg_bin:
+        return None
+
+    probe = subprocess.run(
+        [ffmpeg_bin, "-i", str(file_path)],
         capture_output=True,
         text=True,
         check=False,
     )
-    if result.returncode != 0:
+    match = _DURATION_RE.search(probe.stderr or "")
+    if not match:
         return None
 
-    try:
-        return round(float(result.stdout.strip()), 2)
-    except ValueError:
-        return None
+    hrs, mins, secs = int(match.group(1)), int(match.group(2)), float(match.group(3))
+    return round(hrs * 3600 + mins * 60 + secs, 2)
 
 
 def extract_audio_for_whisper(
@@ -51,7 +79,7 @@ def extract_audio_for_whisper(
     directory so even long lectures stay under Groq's 25 MB upload limit.
     Returns (output_mp3_path, duration_seconds).
     """
-    ffmpeg_bin = shutil.which("ffmpeg")
+    ffmpeg_bin = get_ffmpeg_bin()
     if not ffmpeg_bin:
         raise AudioExtractionError(
             "FFmpeg is not installed or not available in system PATH."

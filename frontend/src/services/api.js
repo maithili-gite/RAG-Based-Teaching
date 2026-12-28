@@ -34,9 +34,17 @@ apiClient.interceptors.request.use((config) => {
   return config
 })
 
-export const getVideoStreamUrl = (videoId) => {
+export const getVideoStreamUrl = (videoOrId) => {
+  if (videoOrId && typeof videoOrId === 'object') {
+    if (videoOrId.stream_url) return videoOrId.stream_url
+    const id = videoOrId.id
+    if (!id) return ''
+    const token = getAuthToken()
+    const base = `${API_BASE_URL}/api/videos/${id}/stream`
+    return token ? `${base}?token=${encodeURIComponent(token)}` : base
+  }
   const token = getAuthToken()
-  const base = `${API_BASE_URL}/api/videos/${videoId}/stream`
+  const base = `${API_BASE_URL}/api/videos/${videoOrId}/stream`
   return token ? `${base}?token=${encodeURIComponent(token)}` : base
 }
 

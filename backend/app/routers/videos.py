@@ -47,6 +47,7 @@ from app.services.storage import (
     delete_video_from_supabase,
     download_video_to_temp,
     get_playable_video_url,
+    get_playable_video_urls_batch,
     upload_video_to_supabase,
 )
 from app.services.transcriber import transcribe_audio_with_whisper
@@ -95,11 +96,17 @@ def _parse_json_field(raw) -> Optional[dict]:
     return raw
 
 
-def _row_to_dict(row) -> dict:
+def _row_to_dict(row, stream_url: Optional[str] = None) -> dict:
     created = row.get("created_at")
     upload_date = (
         created.isoformat() if hasattr(created, "isoformat") else str(created or "")
     )
+    resolved_stream = stream_url
+    if not resolved_stream and row.get("storage_path"):
+        resolved_stream = get_playable_video_url(
+            row.get("storage_path") or "",
+            row.get("video_url") or "",
+        )
     return {
         "id": row["id"],
         "user_id": row.get("user_id"),
@@ -108,6 +115,7 @@ def _row_to_dict(row) -> dict:
         "filename": row["filename"],
         "upload_date": upload_date,
         "video_url": row["video_url"],
+        "stream_url": resolved_stream or row["video_url"],
         "file_path": row["video_url"],
         "storage_path": row.get("storage_path"),
         "processing_status": row["status"],
@@ -1199,9 +1207,16 @@ def list_videos(current_user: dict = Depends(get_current_user)):
             (current_user["id"],),
         ).fetchall()
 
+    signed_map = get_playable_video_urls_batch(
+        [r.get("storage_path") or "" for r in rows]
+    )
+
     return {
         "status": "success",
-        "videos": [_row_to_dict(row) for row in rows],
+        "videos": [
+            _row_to_dict(row, stream_url=signed_map.get(row.get("storage_path") or ""))
+            for row in rows
+        ],
     }
 
 
