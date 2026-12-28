@@ -276,6 +276,13 @@ export const downloadVideoNotesPdf = async (videoId, payload = {}) => {
   return response.data
 }
 
+export const generateStudyMaterials = async (videoId) => {
+  const response = await apiClient.post(`/api/videos/${videoId}/study-materials`, null, {
+    timeout: 120000,
+  })
+  return response.data
+}
+
 export const uploadChatReferences = async (files, videoId = null) => {
   const formData = new FormData()
   for (const file of files) {

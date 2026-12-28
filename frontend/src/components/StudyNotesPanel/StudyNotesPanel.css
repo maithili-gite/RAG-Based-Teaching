@@ -186,3 +186,259 @@
   font-size: 0.85rem;
   color: var(--color-navy-dark);
 }
+
+.study-subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  padding: 0.25rem;
+  border-radius: var(--radius-sm);
+  background-color: var(--color-bg-light);
+  border: 1px solid var(--color-border);
+}
+
+.study-subtab {
+  border: none;
+  background: transparent;
+  padding: 0.35rem 0.7rem;
+  border-radius: 6px;
+  font-size: 0.79rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.study-subtab.active {
+  background-color: var(--color-navy-dark);
+  color: var(--color-cyan);
+}
+
+.slide-deck-card {
+  padding: 0.45rem;
+}
+
+.slide-preview-thumb {
+  cursor: zoom-in;
+  transition: transform 0.15s ease;
+}
+
+.slide-preview-thumb:hover {
+  transform: scale(1.01);
+}
+
+.slide-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.slide-save-btn {
+  border: 1px solid var(--color-border);
+  background-color: var(--color-bg-light);
+  color: var(--color-navy-dark);
+  border-radius: 4px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 0.24rem 0.5rem;
+  cursor: pointer;
+}
+
+.slide-save-btn:hover {
+  background-color: var(--color-navy-dark);
+  color: var(--color-cyan);
+}
+
+/* Flashcards */
+.flashcards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 0.65rem;
+}
+
+.flashcard-item {
+  text-align: left;
+  padding: 0.85rem;
+  border-radius: 10px;
+  border: 1px solid var(--color-border);
+  background-color: var(--color-white);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  transition: all 0.18s ease;
+}
+
+.flashcard-item:hover {
+  border-color: var(--color-cyan);
+}
+
+.flashcard-item.flipped {
+  background-color: #0d1b2a;
+  color: #ffffff;
+  border-color: #00e0ff;
+}
+
+.flashcard-item.flipped .flashcard-text {
+  color: #f8fafc;
+}
+
+.flashcard-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.flashcard-side-pill {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #00a8cc;
+}
+
+.flashcard-text {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  color: var(--color-navy-dark);
+}
+
+/* Practice Quiz */
+.quiz-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.55rem;
+}
+
+.quiz-header-row h3 {
+  margin: 0 !important;
+}
+
+.quiz-score-badge {
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  background-color: var(--color-navy-dark);
+  color: var(--color-cyan);
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.quiz-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.quiz-item {
+  padding: 0.75rem;
+  border-radius: 8px;
+  background-color: var(--color-white);
+  border: 1px solid var(--color-border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.quiz-question {
+  font-weight: 600 !important;
+  color: var(--color-navy-dark) !important;
+}
+
+.quiz-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 0.4rem;
+}
+
+.quiz-option-btn {
+  text-align: left;
+  padding: 0.45rem 0.65rem;
+  border-radius: 6px;
+  border: 1px solid var(--color-border);
+  background-color: var(--color-bg-light);
+  color: var(--color-navy-dark);
+  font-size: 0.81rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.quiz-option-btn:hover {
+  border-color: var(--color-cyan);
+}
+
+.quiz-option-btn.correct {
+  background-color: rgba(16, 185, 129, 0.14);
+  border-color: #10b981;
+  color: #065f46;
+  font-weight: 600;
+}
+
+.quiz-option-btn.wrong {
+  background-color: rgba(239, 68, 68, 0.12);
+  border-color: #ef4444;
+  color: #991b1b;
+}
+
+.quiz-explanation {
+  font-size: 0.79rem !important;
+  color: #475569 !important;
+  background-color: #f8fafc;
+  padding: 0.4rem 0.6rem;
+  border-radius: 6px;
+}
+
+/* Slide Lightbox Modal */
+.slide-lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background-color: rgba(13, 27, 42, 0.82);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.25rem;
+}
+
+.slide-lightbox-card {
+  width: min(940px, 100%);
+  background-color: var(--color-white);
+  border-radius: 14px;
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+}
+
+.slide-lightbox-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 700;
+  color: var(--color-navy-dark);
+}
+
+.slide-lightbox-close {
+  border: 1px solid var(--color-border);
+  background: transparent;
+  border-radius: 8px;
+  padding: 0.35rem;
+  cursor: pointer;
+}
+
+.slide-lightbox-img {
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+  border: 1px solid var(--color-border);
+}
+
+.slide-lightbox-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.6rem;
+}

@@ -12,7 +12,7 @@ from typing import Optional
 import numpy as np
 from fpdf import FPDF
 from groq import Groq
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageEnhance, ImageFont
 
 from app.config import settings
 from app.services.references import select_relevant_reference_excerpts
@@ -754,8 +754,12 @@ def extract_lecture_keyframes(
         cropped_img, _, thumb, _ = best_candidate
         seen_hashes.append(thumb)
 
+        # Enhance visual sharpness and contrast for clearer lecture text & diagrams
+        enhanced_img = ImageEnhance.Sharpness(cropped_img).enhance(1.28)
+        enhanced_img = ImageEnhance.Contrast(enhanced_img).enhance(1.1)
+
         buf = io.BytesIO()
-        cropped_img.save(buf, format="JPEG", quality=88)
+        enhanced_img.save(buf, format="JPEG", quality=90)
         img_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
 
         keyframes.append(
@@ -769,17 +773,233 @@ def extract_lecture_keyframes(
         )
 
     keyframes.sort(key=lambda item: float(item.get("timestamp") or 0.0))
+    for slide_idx, kf in enumerate(keyframes, start=1):
+        kf["slide_number"] = slide_idx
+        kf["slide_card_base64"] = _render_presentation_slide_card(
+            raw_jpg_b64=kf["image_base64"],
+            slide_num=slide_idx,
+            ts_label=kf.get("label") or "00:00",
+            focus=kf.get("focus") or "slide",
+            caption=kf.get("caption") or "",
+        )
     return keyframes
+
+
+def _render_presentation_slide_card(
+    raw_jpg_b64: str,
+    slide_num: int,
+    ts_label: str,
+    focus: str,
+    caption: str,
+) -> str:
+    """
+    Compose a polished, 16:9 Academic-Tech presentation slide card wrapping the
+    smart-cropped visual region with crisp header, clean stage, and audio caption.
+    """
+    width, height = 960, 600
+    header_h = 54
+    footer_h = 74
+    stage_pad = 18
+
+    canvas = Image.new("RGB", (width, height), (248, 250, 252))
+    draw = ImageDraw.Draw(canvas)
+
+    title_font = ImageFont.load_default(size=16)
+    badge_font = ImageFont.load_default(size=14)
+    caption_font = ImageFont.load_default(size=14)
+
+    # Top Academic-Tech slide header
+    draw.rectangle([0, 0, width, header_h], fill=(13, 27, 42))
+    draw.rounded_rectangle([16, 12, 114, 42], radius=8, fill=(0, 224, 255))
+    draw.text((28, 19), f"SLIDE {slide_num:02d}", fill=(13, 27, 42), font=badge_font)
+
+    focus_label = {"diagram": "DIAGRAM", "code": "CODE", "slide": "CONCEPT SLIDE"}.get(
+        (focus or "").lower(), "SLIDE"
+    )
+    draw.text(
+        (132, 18),
+        _pdf_safe(f"{focus_label}  |  Timestamp {ts_label}"),
+        fill=(255, 255, 255),
+        font=title_font,
+    )
+
+    # Inset stage card for crisp contrast around the cropped visual
+    stage_x0, stage_y0 = stage_pad, header_h + 12
+    stage_x1, stage_y1 = width - stage_pad, height - footer_h - 10
+    draw.rounded_rectangle(
+        [stage_x0, stage_y0, stage_x1, stage_y1],
+        radius=12,
+        fill=(15, 23, 42),
+        outline=(203, 213, 225),
+        width=2,
+    )
+
+    try:
+        with Image.open(io.BytesIO(base64.b64decode(raw_jpg_b64))) as crop_img:
+            rgb_crop = crop_img.convert("RGB")
+            avail_w = (stage_x1 - stage_x0) - 24
+            avail_h = (stage_y1 - stage_y0) - 20
+            scale = min(avail_w / max(1, rgb_crop.width), avail_h / max(1, rgb_crop.height))
+            new_w = max(1, int(rgb_crop.width * scale))
+            new_h = max(1, int(rgb_crop.height * scale))
+            resized = rgb_crop.resize((new_w, new_h), Image.Resampling.LANCZOS)
+            paste_x = stage_x0 + ((stage_x1 - stage_x0) - new_w) // 2
+            paste_y = stage_y0 + ((stage_y1 - stage_y0) - new_h) // 2
+            canvas.paste(resized, (paste_x, paste_y))
+    except Exception as exc:
+        logger.debug("Presentation slide framing fallback: %s", exc)
+        return raw_jpg_b64
+
+    # Bottom clean caption strip
+    draw.rectangle([0, height - footer_h, width, height], fill=(255, 255, 255))
+    draw.line([(0, height - footer_h), (width, height - footer_h)], fill=(203, 213, 225), width=2)
+    clean_cap = _pdf_safe(caption or f"Visual slide extracted at {ts_label}")
+    wrapped = textwrap.wrap(clean_cap, width=96)[:2]
+    for line_idx, line in enumerate(wrapped):
+        draw.text(
+            (22, height - footer_h + 15 + line_idx * 22),
+            line,
+            fill=(30, 41, 59),
+            font=caption_font,
+        )
+
+    out_buf = io.BytesIO()
+    canvas.save(out_buf, format="JPEG", quality=90)
+    return base64.b64encode(out_buf.getvalue()).decode("ascii")
+
+
+def _parse_study_materials_json(raw_text: str) -> dict:
+    cleaned = raw_text.strip()
+    fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", cleaned)
+    if fence:
+        cleaned = fence.group(1).strip()
+
+    def _clean_item(txt: str) -> str:
+        return str(txt or "").replace("**", "").replace("__", "").strip()
+
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, dict):
+            key_terms = []
+            for kt in parsed.get("key_terms") or []:
+                if isinstance(kt, dict) and kt.get("term") and kt.get("definition"):
+                    key_terms.append(
+                        {
+                            "term": _clean_item(kt["term"])[:60],
+                            "definition": _clean_item(kt["definition"])[:220],
+                        }
+                    )
+
+            flashcards = []
+            for fc in parsed.get("flashcards") or []:
+                if isinstance(fc, dict) and fc.get("question") and fc.get("answer"):
+                    flashcards.append(
+                        {
+                            "timestamp": _clean_item(fc.get("timestamp") or ""),
+                            "question": _clean_item(fc["question"])[:180],
+                            "answer": _clean_item(fc["answer"])[:260],
+                        }
+                    )
+
+            quiz = []
+            for q in parsed.get("quiz") or []:
+                opts = [
+                    _clean_item(opt)[:120]
+                    for opt in (q.get("options") or [])
+                    if _clean_item(opt)
+                ]
+                if isinstance(q, dict) and q.get("question") and len(opts) >= 2:
+                    idx = q.get("correct_index", 0)
+                    try:
+                        idx = max(0, min(len(opts) - 1, int(idx)))
+                    except Exception:
+                        idx = 0
+                    quiz.append(
+                        {
+                            "question": _clean_item(q["question"])[:200],
+                            "options": opts[:4],
+                            "correct_index": idx,
+                            "explanation": _clean_item(q.get("explanation") or "")[:200],
+                        }
+                    )
+
+            return {
+                "key_terms": key_terms[:6],
+                "flashcards": flashcards[:6],
+                "quiz": quiz[:5],
+            }
+    except Exception:
+        pass
+
+    return {"key_terms": [], "flashcards": [], "quiz": []}
+
+
+def generate_study_materials(
+    video_title: str,
+    transcript_data: dict,
+    video_description: str = "",
+) -> dict:
+    """
+    Generate active study materials (glossary terms, active-recall flashcards,
+    and MCQ self-test quiz) strictly from the lecture transcript.
+    """
+    api_key = (settings.groq_api_key or "").strip()
+    if not api_key:
+        raise NotesGenerationError("GROQ_API_KEY is not configured.")
+
+    condensed = _condense_transcript(transcript_data, max_chars=5200)
+    if not condensed.strip():
+        raise NotesGenerationError("Transcript is empty; cannot generate study materials.")
+
+    desc_line = f"Description: {video_description}\n" if video_description else ""
+    system_prompt = (
+        "You are an expert AI Teaching Assistant. Build practical revision study materials "
+        "in clean ENGLISH ONLY directly from the lecture transcript (translate Hindi/Hinglish into clear English, no markdown stars).\n"
+        "Return ONLY valid JSON with these exact keys (keep every sentence crisp and <=18 words so JSON stays complete):\n"
+        '- "key_terms": array of 5 objects {"term": "short term", "definition": "1 concise English sentence"}\n'
+        '- "flashcards": array of 4 objects {"timestamp": "MM:SS", "question": "concise question", "answer": "1 concise answer"}\n'
+        '- "quiz": array of 4 MCQs {"question": "clear question", "options": ["opt A", "opt B", "opt C", "opt D"], "correct_index": 0, "explanation": "1 short sentence"}'
+    )
+    user_prompt = (
+        f"Lecture Title: {video_title}\n"
+        f"{desc_line}\n"
+        f"Timestamped Transcript:\n{condensed}\n\n"
+        "Return complete, valid JSON:"
+    )
+
+    client = Groq(api_key=api_key)
+    try:
+        completion = client.chat.completions.create(
+            model=settings.groq_chat_model,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            response_format={"type": "json_object"},
+            temperature=0.15,
+            max_tokens=850,
+            stream=False,
+        )
+    except Exception as exc:
+        raise NotesGenerationError(f"Groq study materials generation failed: {exc}") from exc
+
+    choices = getattr(completion, "choices", None) or []
+    if not choices or not (choices[0].message.content or "").strip():
+        raise NotesGenerationError("Groq returned empty study materials.")
+
+    return _parse_study_materials_json(choices[0].message.content)
 
 
 def build_study_notes_pdf(
     video_title: str,
     notes: dict,
     keyframes: Optional[list[dict]] = None,
+    study_materials: Optional[dict] = None,
+    slides_only: bool = False,
 ) -> bytes:
     """
-    Render polished, well-formatted study notes, important factors, real PNG concept
-    diagram, and cropped video diagram/slide frames into a clean PDF.
+    Render polished, presentation-ready visual slide cards, study notes, important factors,
+    concept diagram PNG, and study materials (glossary, flashcards, quiz) into a clean PDF.
     """
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=15)
@@ -815,114 +1035,206 @@ def build_study_notes_pdf(
         pdf.set_font("Helvetica", "", 10.5)
 
     # 1. Executive Summary
-    summary_text = _pdf_safe(notes.get("summary") or "")
-    if summary_text and not summary_text.lstrip().startswith("{"):
-        section_heading("Executive Summary")
-        pdf.multi_cell(0, 6, summary_text)
+    if not slides_only:
+        summary_text = _pdf_safe(notes.get("summary") or "")
+        if summary_text and not summary_text.lstrip().startswith("{"):
+            section_heading("Executive Summary")
+            pdf.multi_cell(0, 6, summary_text)
 
-    # 2. Important Factors & Facts Extracted From Video
-    important_factors = notes.get("important_factors") or []
-    if not important_factors and notes.get("facts_from_video"):
-        for raw_f in notes["facts_from_video"]:
-            m = re.match(r"^\[([^\]]+)\]\s*(.*)$", str(raw_f))
-            important_factors.append(
-                {
-                    "timestamp": m.group(1) if m else "",
-                    "topic": "Key Concept",
-                    "fact": m.group(2) if m else str(raw_f),
-                }
+        # 2. Important Factors & Facts Extracted From Video
+        important_factors = notes.get("important_factors") or []
+        if not important_factors and notes.get("facts_from_video"):
+            for raw_f in notes["facts_from_video"]:
+                m = re.match(r"^\[([^\]]+)\]\s*(.*)$", str(raw_f))
+                important_factors.append(
+                    {
+                        "timestamp": m.group(1) if m else "",
+                        "topic": "Key Concept",
+                        "fact": m.group(2) if m else str(raw_f),
+                    }
+                )
+
+        if important_factors:
+            section_heading("Important Factors & Facts From Video")
+            for factor in important_factors:
+                if pdf.get_y() > 260:
+                    pdf.add_page()
+                ts = _pdf_safe(str(factor.get("timestamp") or ""))
+                topic = _pdf_safe(str(factor.get("topic") or "Key Concept"))
+                fact = _pdf_safe(str(factor.get("fact") or ""))
+                if not fact:
+                    continue
+
+                pdf.set_fill_color(241, 245, 249)
+                pdf.set_font("Helvetica", "B", 10)
+                pdf.set_text_color(13, 27, 42)
+                header_line = f"[{ts}]  {topic}" if ts else topic
+                pdf.cell(0, 6.5, header_line, ln=1, fill=True)
+                pdf.set_font("Helvetica", "", 10)
+                pdf.set_text_color(51, 65, 85)
+                pdf.multi_cell(0, 5.5, fact)
+                pdf.ln(2.5)
+
+        # 3. Real Rendered Concept Flow Diagram
+        diagram_b64 = notes.get("diagram_image_base64") or ""
+        if not diagram_b64 and notes.get("diagram_steps"):
+            diagram_b64 = render_concept_diagram_png(
+                video_title=video_title,
+                diagram_title=notes.get("diagram_title") or f"{video_title} — Concept Flow",
+                diagram_steps=notes.get("diagram_steps") or [],
             )
 
-    if important_factors:
-        section_heading("Important Factors & Facts From Video")
-        for factor in important_factors:
-            if pdf.get_y() > 260:
-                pdf.add_page()
-            ts = _pdf_safe(str(factor.get("timestamp") or ""))
-            topic = _pdf_safe(str(factor.get("topic") or "Key Concept"))
-            fact = _pdf_safe(str(factor.get("fact") or ""))
-            if not fact:
-                continue
+        if diagram_b64:
+            temp_dir = Path(tempfile.gettempdir()) / "rag_teaching_assistant" / "pdf_imgs"
+            temp_dir.mkdir(parents=True, exist_ok=True)
+            diag_path = temp_dir / "concept_diagram.png"
+            try:
+                diag_path.write_bytes(base64.b64decode(diagram_b64))
+                if pdf.get_y() > 165:
+                    pdf.add_page()
+                section_heading("Lecture Concept Flow Diagram")
+                pdf.image(str(diag_path), w=175)
+                pdf.ln(4)
+            except Exception as exc:
+                logger.debug("Skipping concept diagram image in PDF: %s", exc)
+            finally:
+                diag_path.unlink(missing_ok=True)
 
-            pdf.set_fill_color(241, 245, 249)
-            pdf.set_font("Helvetica", "B", 10)
-            pdf.set_text_color(13, 27, 42)
-            header_line = f"[{ts}]  {topic}" if ts else topic
-            pdf.cell(0, 6.5, header_line, ln=1, fill=True)
-            pdf.set_font("Helvetica", "", 10)
-            pdf.set_text_color(51, 65, 85)
-            pdf.multi_cell(0, 5.5, fact)
-            pdf.ln(2.5)
-
-    # 3. Real Rendered Concept Flow Diagram
-    diagram_b64 = notes.get("diagram_image_base64") or ""
-    if not diagram_b64 and notes.get("diagram_steps"):
-        diagram_b64 = render_concept_diagram_png(
-            video_title=video_title,
-            diagram_title=notes.get("diagram_title") or f"{video_title} — Concept Flow",
-            diagram_steps=notes.get("diagram_steps") or [],
-        )
-
-    if diagram_b64:
-        temp_dir = Path(tempfile.gettempdir()) / "rag_teaching_assistant" / "pdf_imgs"
-        temp_dir.mkdir(parents=True, exist_ok=True)
-        diag_path = temp_dir / "concept_diagram.png"
-        try:
-            diag_path.write_bytes(base64.b64decode(diagram_b64))
-            if pdf.get_y() > 165:
-                pdf.add_page()
-            section_heading("Lecture Concept Flow Diagram")
-            pdf.image(str(diag_path), w=175)
-            pdf.ln(4)
-        except Exception as exc:
-            logger.debug("Skipping concept diagram image in PDF: %s", exc)
-        finally:
-            diag_path.unlink(missing_ok=True)
-
-    # 4. Cropped Diagram & Slide Areas Extracted From Video
+    # 4. Presentation-Framed Visual Slides & Diagrams Extracted From Video
     frames = keyframes or []
     slide_captions = notes.get("slide_captions") or {}
     if frames:
-        section_heading("Extracted Diagrams & Slides From Video")
+        section_heading("Presentation Visual Slides & Diagrams")
         temp_dir = Path(tempfile.gettempdir()) / "rag_teaching_assistant" / "pdf_imgs"
         temp_dir.mkdir(parents=True, exist_ok=True)
         for idx, kf in enumerate(frames):
-            b64 = kf.get("image_base64") or ""
+            card_b64 = kf.get("slide_card_base64") or ""
+            raw_b64 = kf.get("image_base64") or ""
+            b64 = card_b64 or raw_b64
             if not b64:
                 continue
             img_path = temp_dir / f"pdf_kf_{idx}.jpg"
             try:
                 img_path.write_bytes(base64.b64decode(b64))
-                if pdf.get_y() > 195:
+                if pdf.get_y() > 175:
                     pdf.add_page()
-                ts_label = str(kf.get("label") or "00:00")
-                pdf.set_font("Helvetica", "B", 10)
-                pdf.set_text_color(13, 27, 42)
-                pdf.cell(0, 6, _pdf_safe(f"Slide / Diagram Region at {ts_label}"), ln=1)
-                pdf.image(str(img_path), w=142)
-                pdf.ln(2)
-                caption = _pdf_safe(
-                    slide_captions.get(ts_label) or kf.get("caption") or ""
-                )
-                if caption:
-                    pdf.set_font("Helvetica", "I", 9.5)
-                    pdf.set_text_color(71, 85, 105)
-                    pdf.multi_cell(0, 5, caption)
-                pdf.ln(4)
+                if card_b64:
+                    pdf.image(str(img_path), w=178)
+                    pdf.ln(4)
+                else:
+                    ts_label = str(kf.get("label") or "00:00")
+                    pdf.set_font("Helvetica", "B", 10)
+                    pdf.set_text_color(13, 27, 42)
+                    pdf.cell(0, 6, _pdf_safe(f"Slide / Diagram Region at {ts_label}"), ln=1)
+                    pdf.image(str(img_path), w=142)
+                    pdf.ln(2)
+                    caption = _pdf_safe(
+                        slide_captions.get(ts_label) or kf.get("caption") or ""
+                    )
+                    if caption:
+                        pdf.set_font("Helvetica", "I", 9.5)
+                        pdf.set_text_color(71, 85, 105)
+                        pdf.multi_cell(0, 5, caption)
+                    pdf.ln(4)
             except Exception as exc:
                 logger.debug("Skipping keyframe image in PDF: %s", exc)
             finally:
                 img_path.unlink(missing_ok=True)
 
-    # 5. Study Takeaways
-    takeaways = notes.get("takeaways") or []
-    if takeaways:
-        section_heading("Key Study Takeaways")
-        for idx, item in enumerate(takeaways, start=1):
-            clean_item = _pdf_safe(str(item))
-            if clean_item:
-                pdf.multi_cell(0, 6, f"{idx}. {clean_item}")
-                pdf.ln(1)
+    if not slides_only:
+        def _mc(h: float, txt: str, fill: bool = False) -> None:
+            pdf.set_x(pdf.l_margin)
+            pdf.multi_cell(pdf.epw, h, txt, fill=fill, new_x="LMARGIN", new_y="NEXT")
+
+        # 5. Study Takeaways
+        takeaways = notes.get("takeaways") or []
+        if takeaways:
+            section_heading("Key Study Takeaways")
+            for idx, item in enumerate(takeaways, start=1):
+                clean_item = _pdf_safe(str(item))
+                if clean_item:
+                    _mc(6, f"{idx}. {clean_item}")
+                    pdf.ln(1)
+
+        # 6. Complete Study Materials (Glossary, Flashcards & Practice Quiz)
+        if study_materials:
+            key_terms = study_materials.get("key_terms") or []
+            if key_terms:
+                if pdf.get_y() > 235:
+                    pdf.add_page()
+                section_heading("Key Terms & Definitions")
+                for kt in key_terms:
+                    if pdf.get_y() > 260:
+                        pdf.add_page()
+                    term = _pdf_safe(str(kt.get("term") or ""))
+                    defn = _pdf_safe(str(kt.get("definition") or ""))
+                    if term and defn:
+                        pdf.set_x(pdf.l_margin)
+                        pdf.set_font("Helvetica", "B", 10)
+                        pdf.set_text_color(13, 27, 42)
+                        pdf.cell(pdf.epw, 5.5, term, ln=1)
+                        pdf.set_font("Helvetica", "", 9.8)
+                        pdf.set_text_color(51, 65, 85)
+                        _mc(5.2, defn)
+                        pdf.ln(2)
+
+            flashcards = study_materials.get("flashcards") or []
+            if flashcards:
+                if pdf.get_y() > 230:
+                    pdf.add_page()
+                section_heading("Active-Recall Revision Flashcards")
+                for idx, fc in enumerate(flashcards, start=1):
+                    if pdf.get_y() > 255:
+                        pdf.add_page()
+                    q_txt = _pdf_safe(str(fc.get("question") or ""))
+                    a_txt = _pdf_safe(str(fc.get("answer") or ""))
+                    ts_fc = _pdf_safe(str(fc.get("timestamp") or ""))
+                    if q_txt and a_txt:
+                        pdf.set_fill_color(241, 245, 249)
+                        pdf.set_font("Helvetica", "B", 10)
+                        pdf.set_text_color(13, 27, 42)
+                        prefix = f"Q{idx} [{ts_fc}]: " if ts_fc else f"Q{idx}: "
+                        _mc(5.8, prefix + q_txt, fill=True)
+                        pdf.set_font("Helvetica", "", 9.8)
+                        pdf.set_text_color(51, 65, 85)
+                        _mc(5.2, f"Answer: {a_txt}")
+                        pdf.ln(2.5)
+
+            quiz = study_materials.get("quiz") or []
+            if quiz:
+                if pdf.get_y() > 220:
+                    pdf.add_page()
+                section_heading("Practice Self-Test Quiz")
+                answers_summary = []
+                letters = ["A", "B", "C", "D"]
+                for idx, q in enumerate(quiz, start=1):
+                    if pdf.get_y() > 245:
+                        pdf.add_page()
+                    q_txt = _pdf_safe(str(q.get("question") or ""))
+                    opts = q.get("options") or []
+                    c_idx = int(q.get("correct_index") or 0)
+                    expl = _pdf_safe(str(q.get("explanation") or ""))
+                    pdf.set_font("Helvetica", "B", 10)
+                    pdf.set_text_color(13, 27, 42)
+                    _mc(5.8, f"{idx}. {q_txt}")
+                    pdf.set_font("Helvetica", "", 9.6)
+                    pdf.set_text_color(51, 65, 85)
+                    for o_idx, opt in enumerate(opts[:4]):
+                        lbl = letters[o_idx]
+                        _mc(5, _pdf_safe(f"   {lbl}) {opt}"))
+                    pdf.ln(2)
+                    ans_lbl = letters[c_idx] if 0 <= c_idx < len(opts) else "A"
+                    answers_summary.append(
+                        f"{idx}. {ans_lbl} - {expl}" if expl else f"{idx}. {ans_lbl}"
+                    )
+
+                if answers_summary:
+                    if pdf.get_y() > 240:
+                        pdf.add_page()
+                    section_heading("Quiz Answer Key")
+                    for line in answers_summary:
+                        _mc(5.5, _pdf_safe(line))
+                        pdf.ln(1)
 
     return bytes(pdf.output())
 

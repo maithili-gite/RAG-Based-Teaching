@@ -36,6 +36,7 @@ from app.services.notes import (
     build_study_notes_pdf,
     extract_lecture_keyframes,
     generate_structured_study_notes,
+    generate_study_materials,
 )
 from app.services.pipeline import run_full_video_pipeline
 from app.services.preprocessor import (
@@ -123,6 +124,8 @@ class SearchRequest(BaseModel):
 class NotesPdfRequest(BaseModel):
     notes: Optional[dict] = None
     keyframes: Optional[list[dict]] = None
+    study_materials: Optional[dict] = None
+    slides_only: bool = False
     include_keyframes: bool = True
 
 
@@ -1241,6 +1244,8 @@ def export_video_notes_pdf(
         video_title=row["title"],
         notes=notes,
         keyframes=keyframes or [],
+        study_materials=payload.study_materials if payload else None,
+        slides_only=bool(payload.slides_only) if payload else False,
     )
     safe_filename = (
         "".join(ch if ch.isalnum() or ch in (" ", "-", "_") else "_" for ch in row["title"])
@@ -1248,14 +1253,64 @@ def export_video_notes_pdf(
         .replace(" ", "_")
         or "lecture_notes"
     )
+    suffix = "_slides.pdf" if (payload and payload.slides_only) else "_notes.pdf"
 
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
         headers={
-            "Content-Disposition": f'attachment; filename="{safe_filename}_notes.pdf"'
+            "Content-Disposition": f'attachment; filename="{safe_filename}{suffix}"'
         },
     )
+
+
+@router.post("/{video_id}/study-materials")
+def generate_video_study_materials(
+    video_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Extract glossary key terms, revision flashcards, and practice quiz from the lecture."""
+    with get_db_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT id, title, description, transcript_json
+            FROM videos
+            WHERE id = %s AND user_id = %s
+            """,
+            (video_id, current_user["id"]),
+        ).fetchone()
+
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Video not found.",
+        )
+
+    transcript_data = _parse_json_field(row.get("transcript_json"))
+    if not transcript_data:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Transcript is not available yet. Complete transcription first.",
+        )
+
+    try:
+        study_materials = generate_study_materials(
+            video_title=row["title"],
+            transcript_data=transcript_data,
+            video_description=row.get("description") or "",
+        )
+    except NotesGenerationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+
+    return {
+        "status": "success",
+        "video_id": video_id,
+        "title": row["title"],
+        "study_materials": study_materials,
+    }
 
 
 @router.get("")
